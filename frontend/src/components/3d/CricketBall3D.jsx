@@ -1,146 +1,129 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { useGraphics } from '../../context/GraphicsContext'
+import { ballAt, playback } from '../../world/matchPlay'
+import { canvasTexture, drawText, leatherTexture } from '../../world/textures'
 
-/**
- * Computes a realistic 3D cricket ball trajectory from bowler release -> pitch bounce ->
- * striker bat -> outcome target (boundary for 4, over stands for 6, stumps for W, infield for 0/1/2/3).
- * Never modifies match score; strictly visualizes official backend ball events.
- */
-function sampleTrajectory(ballEvent, t) {
-  // Phase 1 (0.0 -> 0.42): Bowler release [0, 2.2, -10.2] -> bounce [0, 0.14, 5.5] -> bat [0, 0.78, 9.5]
-  const release = new THREE.Vector3(0.45, 2.25, -10.2)
-  const bounce = new THREE.Vector3(0.08, 0.14, 5.2)
-  const bat = new THREE.Vector3(0, 0.78, 9.6)
-
-  if (t <= 0.28) {
-    const u = t / 0.28
-    const pos = new THREE.Vector3().lerpVectors(release, bounce, u)
-    pos.y += Math.sin(u * Math.PI) * 0.45
-    return pos
-  }
-  if (t <= 0.42) {
-    const u = (t - 0.28) / 0.14
-    return new THREE.Vector3().lerpVectors(bounce, bat, u)
-  }
-
-  // Phase 2 (0.42 -> 1.0): Outcome after bat / stumps
-  const u = (t - 0.42) / 0.58
-  const batRuns = ballEvent?.bat_runs ?? 0
-  const isWicket = Boolean(ballEvent?.wicket)
-  const isWide = ballEvent?.extra_type === 'wide'
-
-  if (isWicket) {
-    // Ball crashes into stumps at z = 10.6 and deflects
-    const stumps = new THREE.Vector3(0, 0.48, 10.65)
-    const deflect = new THREE.Vector3(1.2, 0.2, 12.8)
-    if (u < 0.25) {
-      return new THREE.Vector3().lerpVectors(bat, stumps, u / 0.25)
-    }
-    const v = (u - 0.25) / 0.75
-    const pos = new THREE.Vector3().lerpVectors(stumps, deflect, v)
-    pos.y += Math.sin(v * Math.PI) * 0.65
-    return pos
-  }
-
-  if (isWide) {
-    const keeper = new THREE.Vector3(1.6, 0.85, 13.0)
-    return new THREE.Vector3().lerpVectors(bat, keeper, u)
-  }
-
-  if (batRuns === 6) {
-    // High soaring arc over the boundary stands
-    const angle = ((ballEvent?.seq || 1) % 5 - 2) * 0.38
-    const target = new THREE.Vector3(Math.sin(angle) * 44, 2.5, -Math.cos(angle) * 38)
-    const pos = new THREE.Vector3().lerpVectors(bat, target, u)
-    pos.y += Math.sin(u * Math.PI) * 14.5
-    return pos
-  }
-
-  if (batRuns === 4) {
-    // Fast skimming boundary shot to the rope (radius ~33)
-    const angle = ((ballEvent?.seq || 2) % 7 - 3) * 0.42
-    const target = new THREE.Vector3(Math.sin(angle) * 33, 0.14, -Math.cos(angle) * 31)
-    const pos = new THREE.Vector3().lerpVectors(bat, target, Math.min(1, u * 1.1))
-    pos.y = 0.14 + Math.abs(Math.sin(u * Math.PI * 3)) * 0.45 * (1 - u)
-    return pos
-  }
-
-  if (batRuns >= 1) {
-    // Infield / outfield drive
-    const angle = ((ballEvent?.seq || 3) % 6 - 2.5) * 0.5
-    const dist = 12 + batRuns * 4.5
-    const target = new THREE.Vector3(Math.sin(angle) * dist, 0.14, 9.6 - Math.cos(angle) * dist)
-    const pos = new THREE.Vector3().lerpVectors(bat, target, u)
-    pos.y += Math.sin(u * Math.PI) * 1.1
-    return pos
-  }
-
-  // Dot ball: defended near pitch
-  const defend = new THREE.Vector3(-0.8, 0.14, 7.6)
-  const pos = new THREE.Vector3().lerpVectors(bat, defend, u)
-  pos.y += Math.sin(u * Math.PI) * 0.3
-  return pos
+/** A stitched leather ball of unit radius, used for the landing hero and the pods. */
+export function LeatherBall({ detail = 1, branded = true, ...props }) {
+  const { grain, stamp, stitches } = useMemo(() => {
+    const grain = leatherTexture()
+    const stamp = canvasTexture(1024, 512, (c, w, h) => {
+      c.fillStyle = '#8f1d1b'
+      c.fillRect(0, 0, w, h)
+      for (let i = 0; i < 500; i++) {
+        c.fillStyle = Math.random() < 0.5 ? 'rgba(60,8,8,.10)' : 'rgba(190,60,50,.08)'
+        c.beginPath()
+        c.ellipse(Math.random() * w, Math.random() * h, 10 + Math.random() * 50, 4 + Math.random() * 14, Math.random() * 3, 0, 7)
+        c.fill()
+      }
+      if (branded)
+        for (const x of [0.25, 0.75]) {
+          drawText(c, 'BOUNDARYVERSE', x * w, h * 0.3, { size: 46, weight: 700, color: '#dcb65c', spacing: '3px' })
+          drawText(c, 'STEP INSIDE THE GAME', x * w, h * 0.3 + 38, { size: 20, color: '#c79f4d', spacing: '3px' })
+        }
+    })
+    const count = detail > 0 ? 88 : 48
+    const stitches = new THREE.InstancedMesh(
+      new THREE.CapsuleGeometry(0.0085, 0.05, 2, 5),
+      new THREE.MeshStandardMaterial({ color: '#efe6cf', roughness: 0.8 }),
+      count * 4
+    )
+    const o = new THREE.Object3D()
+    ;[-0.115, -0.045, 0.045, 0.115].forEach((y, row) => {
+      for (let i = 0; i < count; i++) {
+        const a = ((i + (row % 2) * 0.5) / count) * Math.PI * 2
+        const r = Math.sqrt(1 - y * y) + 0.006
+        o.position.set(Math.cos(a) * r, y, Math.sin(a) * r)
+        o.rotation.set(0, -a, 0)
+        o.rotateX(row < 2 ? 0.7 : -0.7)
+        o.updateMatrix()
+        stitches.setMatrixAt(row * count + i, o.matrix)
+      }
+    })
+    return { grain, stamp, stitches }
+  }, [detail, branded])
+  useEffect(
+    () => () => {
+      grain.dispose()
+      stamp.dispose()
+      stitches.geometry.dispose()
+      stitches.material.dispose()
+      stitches.dispose()
+    },
+    [grain, stamp, stitches]
+  )
+  const seg = detail > 0 ? 64 : 32
+  return (
+    <group {...props}>
+      <mesh castShadow>
+        <sphereGeometry args={[1, seg, seg / 2]} />
+        <meshPhysicalMaterial map={stamp} bumpMap={grain} bumpScale={1.4} roughness={0.42} clearcoat={0.5} clearcoatRoughness={0.35} />
+      </mesh>
+      {/* The raised join between the two halves */}
+      <mesh rotation-x={Math.PI / 2}>
+        <torusGeometry args={[0.997, 0.016, 8, 96]} />
+        <meshStandardMaterial color="#6e1413" roughness={0.7} />
+      </mesh>
+      <primitive object={stitches} dispose={null} />
+    </group>
+  )
 }
 
-export function CricketBall3D({ latestBall, ballTriggerKey, reducedMotion }) {
-  const ballRef = useRef()
-  const glowRef = useRef()
-  const progressRef = useRef(1)
+/** The match ball: follows the choreography of the latest official delivery, with a short trail. */
+export function CricketBall3D() {
+  const { config } = useGraphics()
+  const ball = useRef()
+  const trail = useMemo(() => {
+    const m = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(1, 8, 6),
+      new THREE.MeshBasicMaterial({ color: '#f3d489', transparent: true, opacity: 0.32, depthWrite: false }),
+      config.trail
+    )
+    m.frustumCulled = false
+    m.count = 0
+    m.history = []
+    return m
+  }, [config.trail])
+  const tmp = useMemo(() => ({ p: new THREE.Vector3(), o: new THREE.Object3D() }), [])
 
-  useEffect(() => {
-    if (ballTriggerKey > 0) {
-      progressRef.current = 0
+  useFrame(({ camera }, dt) => {
+    const { play, t } = playback
+    const visible = play && ballAt(play, t, tmp.p)
+    ball.current.visible = Boolean(visible)
+    if (!visible) {
+      trail.count = 0
+      trail.history.length = 0
+      return
     }
-  }, [ballTriggerKey])
-
-  useFrame((_, delta) => {
-    if (!ballRef.current) return
-
-    if (progressRef.current < 1) {
-      const speed = reducedMotion ? 1.8 : 0.68
-      progressRef.current = Math.min(1, progressRef.current + delta * speed)
-      const pos = sampleTrajectory(latestBall, progressRef.current)
-      ballRef.current.position.copy(pos)
-      ballRef.current.rotation.x += delta * 18
-      ballRef.current.rotation.z += delta * 11
-      if (glowRef.current) {
-        glowRef.current.position.copy(pos)
-        glowRef.current.visible = true
-      }
-    } else {
-      // Idle resting ball at bowler's end
-      ballRef.current.position.set(0.45, 0.15, -9.8)
-      if (!reducedMotion) {
-        ballRef.current.rotation.y += delta * 1.2
-      }
-      if (glowRef.current) {
-        glowRef.current.visible = false
-      }
-    }
+    // Real size is 7 cm. From the stands that is under a pixel, so hold a minimum on-screen size.
+    const seen = camera.position.distanceTo(tmp.p) * Math.tan((camera.fov * Math.PI) / 360)
+    const r = Math.max(0.045, seen * 0.0075)
+    ball.current.position.copy(tmp.p).setY(Math.max(tmp.p.y, r))
+    ball.current.scale.setScalar(r)
+    ball.current.rotation.x -= dt * 22
+    if (config.reducedMotion) return
+    trail.history.unshift(ball.current.position.clone())
+    if (trail.history.length > config.trail) trail.history.pop()
+    trail.history.forEach((h, i) => {
+      tmp.o.position.copy(h)
+      tmp.o.scale.setScalar(r * 0.8 * (1 - i / config.trail))
+      tmp.o.updateMatrix()
+      trail.setMatrixAt(i, tmp.o.matrix)
+    })
+    trail.count = trail.history.length
+    trail.instanceMatrix.needsUpdate = true
   })
 
-  const ballColor = latestBall?.wicket
-    ? '#f43f5e'
-    : latestBall?.bat_runs === 6
-    ? '#10b981'
-    : latestBall?.bat_runs === 4
-    ? '#38bdf8'
-    : '#dc2626'
-
   return (
-    <group>
-      <group ref={ballRef} position={[0.45, 0.15, -9.8]}>
-        <mesh castShadow>
-          <sphereGeometry args={[0.14, 18, 18]} />
-          <meshStandardMaterial color="#b91c1c" roughness={0.35} metalness={0.2} />
-        </mesh>
-        <mesh rotation={[Math.PI / 2, 0.25, 0]}>
-          <torusGeometry args={[0.142, 0.014, 8, 24]} />
-          <meshStandardMaterial color="#f8fafc" roughness={0.6} />
-        </mesh>
-      </group>
-      <pointLight ref={glowRef} color={ballColor} intensity={2.2} distance={6} visible={false} />
-    </group>
+    <>
+      <mesh ref={ball} visible={false} castShadow>
+        <sphereGeometry args={[1, 16, 12]} />
+        {/* White ball: these are floodlit T20 matches */}
+        <meshStandardMaterial color="#fbf8ef" roughness={0.4} emissive="#fff3d0" emissiveIntensity={0.35} />
+      </mesh>
+      <primitive object={trail} />
+    </>
   )
 }

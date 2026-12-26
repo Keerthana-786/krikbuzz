@@ -1,255 +1,360 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
-import { Html } from '@react-three/drei'
 import * as THREE from 'three'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { useGraphics } from '../../context/GraphicsContext'
-import { StadiumLighting } from './StadiumLighting'
-import { CAMERA_PRESETS, CameraController } from './CameraController'
-import { CricketBall3D } from './CricketBall3D'
-import { CricketPlayers } from './CricketPlayers'
+import { BOUNDARY, CREASE_Z, CONTACT, STUMPS_Z, onMoment, playback } from '../../world/matchPlay'
+import { paintScreen, pitchTexture, ribbonTexture, seatTexture } from '../../world/textures'
+import { useWorld } from '../../world/worldStore'
 
-export { CAMERA_PRESETS }
+const OVAL = BOUNDARY.z / BOUNDARY.x // squash applied to every ring so it follows the boundary
 
-function Stumps({ z, scatter = false, reducedMotion = false }) {
-  const bail1 = useRef()
-  const bail2 = useRef()
-  const midStump = useRef()
+/* ---------------------------------- turf ---------------------------------- */
 
-  useFrame((_, delta) => {
-    if (!scatter || reducedMotion) {
-      if (midStump.current) midStump.current.rotation.x = 0
-      if (bail1.current) bail1.current.position.set(-0.08, 0.73, 0)
-      if (bail2.current) bail2.current.position.set(0.08, 0.73, 0)
-      return
-    }
-    if (midStump.current) {
-      midStump.current.rotation.x = THREE.MathUtils.lerp(midStump.current.rotation.x, 0.55, delta * 8)
-    }
-    if (bail1.current) {
-      bail1.current.position.y = THREE.MathUtils.lerp(bail1.current.position.y, 1.4, delta * 5)
-      bail1.current.position.z = THREE.MathUtils.lerp(bail1.current.position.z, 0.9, delta * 5)
-    }
-    if (bail2.current) {
-      bail2.current.position.y = THREE.MathUtils.lerp(bail2.current.position.y, 1.25, delta * 5)
-      bail2.current.position.x = THREE.MathUtils.lerp(bail2.current.position.x, 0.6, delta * 5)
-    }
-  })
+const TURF_NOISE = `
+varying vec3 vWorld;
+float th(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
+float tn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(th(i),th(i+vec2(1,0)),f.x), mix(th(i+vec2(0,1)),th(i+vec2(1,1)),f.x), f.y); }
+float band(float v, float w){ float s = sin(v*3.14159265/w); float a = fwidth(v)*3.14159/w; return smoothstep(-a-.06, a+.06, s); }
+`
+const TURF_COLOR = `
+{
+  vec2 p = vWorld.xz;
+  float e = length(p / vec2(${BOUNDARY.x.toFixed(1)}, ${BOUNDARY.z.toFixed(1)}));
+  float lengthwise = band(p.x, 5.2), across = band(p.y, 5.2);
+  float mow = lengthwise*.62 + across*.38;
+  vec3 dark = vec3(.050,.142,.040), light = vec3(.098,.232,.062);
+  vec3 g = mix(dark, light, mow);
+  g *= .84 + .30*tn(p*.09) + .10*tn(p*.9);
+  float near = clamp(1. - length(cameraPosition - vWorld)/55., 0., 1.);
+  g *= 1. + near*(tn(p*vec2(38.,24.))-.5)*.75;
+  // The square: strips at different stages of preparation either side of the match pitch
+  float sq = smoothstep(16.6,16.2,abs(p.x))*smoothstep(12.4,12.0,abs(p.y));
+  float strip = th(vec2(floor((p.x+1.6)/3.2),3.));
+  g = mix(g, mix(vec3(.125,.20,.062), vec3(.24,.225,.105), strip*.75), sq*.8);
+  // Bowlers' run-ups and worn ends
+  float wear = smoothstep(2.2,.2,abs(p.x))*smoothstep(26.,11.,abs(p.y))*step(11.,abs(p.y));
+  g = mix(g, vec3(.21,.19,.095), wear*(.25+.35*tn(p*1.4)));
+  g = mix(g, g*.72, smoothstep(1.0,1.06,e));
+  diffuseColor.rgb = g;
+}
+`
 
+function Turf() {
+  const material = useMemo(() => {
+    const m = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 })
+    m.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWorld;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorld = (modelMatrix * vec4(position,1.)).xyz;')
+      s.fragmentShader = s.fragmentShader
+        .replace('#include <common>', `#include <common>\n${TURF_NOISE}`)
+        .replace('#include <color_fragment>', `#include <color_fragment>\n${TURF_COLOR}`)
+    }
+    return m
+  }, [])
   return (
-    <group position={[0, 0, z]}>
-      <mesh position={[-0.14, 0.36, 0]} castShadow>
-        <cylinderGeometry args={[0.022, 0.022, 0.72, 8]} />
-        <meshStandardMaterial color="#f8fafc" />
+    <mesh rotation-x={-Math.PI / 2} scale={[80, 80 * OVAL, 1]} receiveShadow material={material}>
+      <circleGeometry args={[1, 96]} />
+    </mesh>
+  )
+}
+
+function ringMesh(points, y, size) {
+  // Small flat discs along a path, merged into one draw call
+  return mergeGeometries(points.map(([x, z]) => new THREE.CircleGeometry(size, 10).rotateX(-Math.PI / 2).translate(x, y, z)))
+}
+
+function Markings() {
+  const { rope, circle, lines, map } = useMemo(() => {
+    const curve = new THREE.CatmullRomCurve3(
+      Array.from({ length: 90 }, (_, i) => {
+        const a = (i / 90) * Math.PI * 2
+        return new THREE.Vector3(Math.cos(a) * BOUNDARY.x, 0.09, Math.sin(a) * BOUNDARY.z)
+      }),
+      true
+    )
+    // 30-yard circle: two 27.4 m semicircles joined by straights
+    const dots = []
+    for (let i = 0; i < 46; i++) {
+      const a = (i / 46) * Math.PI * 2
+      dots.push([Math.cos(a) * 27.4, Math.sin(a) * 27.4 + Math.sign(Math.sin(a) || 1) * STUMPS_Z])
+    }
+    ;[-6, 0, 6].forEach((z) => dots.push([27.4, z], [-27.4, z]))
+    const line = (w, d, x, z) => new THREE.BoxGeometry(w, 0.012, d).translate(x, 0.036, z)
+    const lines = mergeGeometries(
+      [1, -1].flatMap((s) => [
+        line(2.64, 0.05, 0, s * STUMPS_Z),
+        line(3.66, 0.05, 0, s * CREASE_Z),
+        line(0.05, 2.44, 1.32, s * (STUMPS_Z - 0.1)),
+        line(0.05, 2.44, -1.32, s * (STUMPS_Z - 0.1)),
+        line(0.04, 1.2, 0.89, s * (STUMPS_Z - 0.6)),
+        line(0.04, 1.2, -0.89, s * (STUMPS_Z - 0.6)),
+      ])
+    )
+    return { rope: new THREE.TubeGeometry(curve, 240, 0.16, 6, true), circle: ringMesh(dots, 0.03, 0.22), lines, map: pitchTexture() }
+  }, [])
+  return (
+    <>
+      <mesh position-y={0.015} rotation-x={-Math.PI / 2} receiveShadow>
+        <planeGeometry args={[3.05, 22.6]} />
+        <meshStandardMaterial map={map} roughness={0.95} polygonOffset polygonOffsetFactor={-1} />
       </mesh>
-      <mesh ref={midStump} position={[0, 0.36, 0]} castShadow>
-        <cylinderGeometry args={[0.022, 0.022, 0.72, 8]} />
-        <meshStandardMaterial color="#f8fafc" />
+      <mesh geometry={lines}>
+        <meshStandardMaterial color="#f7f4ea" roughness={0.9} />
       </mesh>
-      <mesh position={[0.14, 0.36, 0]} castShadow>
-        <cylinderGeometry args={[0.022, 0.022, 0.72, 8]} />
-        <meshStandardMaterial color="#f8fafc" />
+      <mesh geometry={circle}>
+        <meshLambertMaterial color="#efece0" />
       </mesh>
-      <mesh ref={bail1} position={[-0.08, 0.73, 0]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.014, 0.014, 0.13, 6]} />
-        <meshStandardMaterial color="#fbbf24" />
+      <mesh geometry={rope}>
+        <meshStandardMaterial color="#f2eee0" roughness={0.7} />
       </mesh>
-      <mesh ref={bail2} position={[0.08, 0.73, 0]} rotation={[0, 0, Math.PI / 2]}>
-        <cylinderGeometry args={[0.014, 0.014, 0.13, 6]} />
-        <meshStandardMaterial color="#fbbf24" />
-      </mesh>
+    </>
+  )
+}
+
+/* ---------------------------------- wicket --------------------------------- */
+
+const STUMP_GEO = new THREE.CylinderGeometry(0.019, 0.019, 0.71, 8).translate(0, 0.355, 0)
+const BAIL_GEO = new THREE.CylinderGeometry(0.012, 0.012, 0.11, 6).rotateZ(Math.PI / 2)
+const WOOD = new THREE.MeshStandardMaterial({ color: '#e8c98f', roughness: 0.55, emissive: '#3a2508', emissiveIntensity: 0.25 })
+
+function Wicket({ z, striker = false }) {
+  const stumps = useRef([])
+  const bails = useRef([])
+  useFrame(() => {
+    if (!striker) return
+    const { play, t } = playback
+    const u = play?.dismissal === 'bowled' ? Math.max(0, t - CONTACT - 0.09) : 0
+    const k = Math.min(1, u * 6)
+    stumps.current.forEach((s, i) => {
+      s.rotation.x = [0.35, 1.15, 0.2][i] * k
+      s.rotation.z = [0.3, 0.05, -0.42][i] * k
+    })
+    bails.current.forEach((b, i) => {
+      const side = i ? 1 : -1
+      b.position.set(side * (0.057 + u * 1.3), Math.max(0.02, 0.722 + u * 3.6 - u * u * 6.5), u * (i ? 2.1 : 1.6))
+      b.rotation.set(u * 13, u * 9 * side, 0)
+    })
+  })
+  return (
+    <group position={[0, 0.02, z]}>
+      {[-0.114, 0, 0.114].map((x, i) => (
+        <mesh key={x} ref={(m) => (stumps.current[i] = m)} position-x={x} geometry={STUMP_GEO} material={WOOD} castShadow />
+      ))}
+      {[-1, 1].map((s, i) => (
+        <mesh key={s} ref={(m) => (bails.current[i] = m)} position={[s * 0.057, 0.722, 0]} geometry={BAIL_GEO} material={WOOD} />
+      ))}
     </group>
   )
 }
 
-function InstancedSpectators({ count, excited, reducedMotion }) {
-  const meshRef = useRef()
-  const dummy = useMemo(() => new THREE.Object3D(), [])
+/* ---------------------------------- stands --------------------------------- */
 
-  const seats = useMemo(() => {
-    const arr = []
-    for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2 + (i % 7) * 0.03
-      const tier = i % 3
-      const radius = 43.2 + tier * 2.1 + (i % 2) * 0.5
-      const y = 3.2 + tier * 2.3
-      const color = new THREE.Color().setHSL(((i * 37) % 360) / 360, 0.55, 0.52)
-      arr.push({
-        x: Math.cos(angle) * radius,
-        y,
-        z: Math.sin(angle) * radius,
-        phase: (i % 19) * 0.4,
-        color,
+// Rake of each seating tier as [inner radius, y, outer radius, y]
+const TIERS = [
+  [79, 1.6, 98, 10.5],
+  [97, 15.5, 116, 27],
+  [114, 32, 133, 46],
+]
+
+function Stands() {
+  const parts = useMemo(() => {
+    const lathe = (pts) => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 128).scale(1, 1, OVAL)
+    const walls = mergeGeometries([
+      lathe([[79, 0], [79, 1.6]]),
+      lathe([[98, 10.5], [98, 11.4], [100, 11.4]]),
+      lathe([[97, 14.2], [97, 16.4]]),
+      lathe([[116, 27], [116, 28], [118, 28]]),
+      lathe([[114, 30.6], [114, 32.9]]),
+      lathe([[133, 46], [133, 58], [150, 60]]),
+    ])
+    const suites = mergeGeometries([lathe([[100, 11.4], [100, 14.2]]), lathe([[118, 28], [118, 30.6]])])
+    const roof = lathe([[104, 55], [118, 58.5], [146, 61], [146, 60], [118, 57.2], [104, 54.2], [104, 55]])
+    const trusses = mergeGeometries(
+      Array.from({ length: 40 }, (_, i) => {
+        const a = (i / 40) * Math.PI * 2
+        return new THREE.BoxGeometry(42, 0.9, 0.35).rotateZ(0.1).translate(125, 56.6, 0).rotateY(a).scale(1, 1, OVAL)
       })
-    }
-    return arr
-  }, [count])
-
-  useEffect(() => {
-    if (!meshRef.current) return
-    seats.forEach((s, i) => {
-      dummy.position.set(s.x, s.y, s.z)
-      dummy.scale.set(1, 1, 1)
-      dummy.updateMatrix()
-      meshRef.current.setMatrixAt(i, dummy.matrix)
-      meshRef.current.setColorAt(i, s.color)
-    })
-    meshRef.current.instanceMatrix.needsUpdate = true
-    if (meshRef.current.instanceColor) meshRef.current.instanceColor.needsUpdate = true
-  }, [seats, dummy])
-
-  useFrame(({ clock }) => {
-    if (!meshRef.current || reducedMotion || count === 0) return
-    const t = clock.getElapsedTime()
-    const amp = excited ? 0.36 : 0.08
-    const freq = excited ? 6.5 : 1.8
-    for (let i = 0; i < seats.length; i++) {
-      const s = seats[i]
-      dummy.position.set(s.x, s.y + Math.abs(Math.sin(t * freq + s.phase)) * amp, s.z)
-      dummy.updateMatrix()
-      meshRef.current.setMatrixAt(i, dummy.matrix)
-    }
-    meshRef.current.instanceMatrix.needsUpdate = true
-  })
-
-  if (count === 0) return null
+    )
+    return { seats: mergeGeometries(TIERS.map(([a, b, c, d]) => lathe([[a, b], [c, d]]))), walls, suites, roof, trusses, map: seatTexture() }
+  }, [])
   return (
-    <instancedMesh ref={meshRef} args={[null, null, count]} frustumCulled>
-      <capsuleGeometry args={[0.24, 0.48, 4, 6]} />
-      <meshStandardMaterial roughness={0.65} />
-    </instancedMesh>
+    <>
+      <mesh geometry={parts.seats}>
+        <meshLambertMaterial map={parts.map} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh geometry={parts.walls}>
+        <meshLambertMaterial color="#1a2421" side={THREE.DoubleSide} />
+      </mesh>
+      <mesh geometry={parts.suites}>
+        <meshBasicMaterial color="#6e5530" side={THREE.DoubleSide} />
+      </mesh>
+      <mesh geometry={parts.roof}>
+        <meshLambertMaterial color="#39423e" side={THREE.DoubleSide} />
+      </mesh>
+      <mesh geometry={parts.trusses}>
+        <meshLambertMaterial color="#59625c" />
+      </mesh>
+    </>
   )
 }
 
-export function StadiumScene({
-  match,
-  latestBall,
-  ballTriggerKey,
-  cameraMode = 'broadcast',
-  autoOrbit = false,
-  showHudScoreboard = true,
-}) {
-  const { config } = useGraphics()
-  const excited = Boolean(latestBall && (latestBall.wicket || latestBall.bat_runs >= 4))
+/* ---------------------------------- crowd ---------------------------------- */
 
-  const adBoards = useMemo(() => {
-    return Array.from({ length: 18 }, (_, i) => {
-      const a = (i / 18) * Math.PI * 2
-      return {
-        pos: [Math.cos(a) * 38.5, 0.65, Math.sin(a) * 38.5],
-        rotY: -a + Math.PI / 2,
-        color: i % 2 === 0 ? '#065f46' : '#92400e',
-      }
-    })
+const SHIRTS = ['#d9a941', '#e8e2d0', '#8f9a93', '#2f6b4c', '#a4472f', '#3b5570', '#c7b48c', '#54433a', '#6f8f5f'].map((c) => new THREE.Color(c))
+
+/** Spectators are one instanced draw call and animate in the vertex shader, so they cost no CPU. */
+function Crowd({ count, still }) {
+  const uniforms = useRef({ uTime: { value: 0 }, uExcite: { value: 0 } })
+  const mesh = useMemo(() => {
+    const body = new THREE.CylinderGeometry(0.2, 0.24, 0.72, 6).translate(0, 0.42, 0)
+    const head = new THREE.IcosahedronGeometry(0.15, 1).translate(0, 0.95, 0)
+    const tint = (g, r, gg, b) => {
+      const n = g.attributes.position.count
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).map((_, i) => [r, gg, b][i % 3]), 3))
+      return g.index ? g.toNonIndexed() : g
+    }
+    const geometry = mergeGeometries([tint(body, 1, 1, 1), tint(head, 0.62, 0.44, 0.32)])
+    const material = new THREE.MeshLambertMaterial({ vertexColors: true })
+    material.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, uniforms.current)
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime, uExcite;').replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 seat = instanceMatrix[3].xyz;
+        float ph = fract(sin(dot(seat.xz, vec2(12.98,78.23)))*43758.5);
+        float jump = abs(sin(uTime*(5.+ph*3.)+ph*6.28)) * uExcite * step(.18, ph);
+        transformed.y += jump*.55 + sin(uTime*(.8+ph)+ph*20.)*.02;
+        transformed.x += sin(uTime*.7+ph*30.)*.04*position.y;`
+      )
+    }
+    const m = new THREE.InstancedMesh(geometry, material, count)
+    const o = new THREE.Object3D()
+    let seated = 0
+    for (let i = 0; i < count; i++) {
+      // Weight towards the lower tier, which is closest to every camera
+      const roll = Math.random()
+      const [r0, y0, r1, y1] = TIERS[roll < 0.55 ? 0 : roll < 0.85 ? 1 : 2]
+      const row = Math.floor(Math.random() * 20) / 20
+      const r = r0 + 0.6 + row * (r1 - r0 - 1.2)
+      const a = Math.random() * Math.PI * 2
+      if (Math.abs(((a * 24) / Math.PI) % 2 - 1) < 0.07) continue // aisles
+      o.position.set(Math.cos(a) * r, y0 + ((r - r0) / (r1 - r0)) * (y1 - y0), Math.sin(a) * r * OVAL)
+      o.rotation.y = Math.atan2(-o.position.x, -o.position.z)
+      o.scale.setScalar(0.92 + Math.random() * 0.22)
+      o.updateMatrix()
+      m.setMatrixAt(seated, o.matrix)
+      m.setColorAt(seated, SHIRTS[(Math.random() * SHIRTS.length) | 0])
+      seated++
+    }
+    m.count = seated // instances left over from skipped aisle seats would stand at the origin
+    m.frustumCulled = false
+    return m
+  }, [count])
+  useEffect(() => () => {
+    mesh.geometry.dispose()
+    mesh.material.dispose()
+    mesh.dispose()
+  }, [mesh])
+  useFrame((_, dt) => {
+    if (still) return
+    uniforms.current.uTime.value += dt
+    uniforms.current.uExcite.value = THREE.MathUtils.damp(uniforms.current.uExcite.value, playback.excitement, 6, dt)
+  })
+  return <primitive object={mesh} dispose={null} />
+}
+
+/* ---------------------------- LED boards and screens ---------------------------- */
+
+function LedBoards({ still }) {
+  const { boards, ribbon, map } = useMemo(() => {
+    const band = (r, y0, y1) =>
+      new THREE.LatheGeometry([new THREE.Vector2(r, y0), new THREE.Vector2(r - (y1 - y0) * 0.12, y1)], 128).scale(1, 1, OVAL)
+    const map = ribbonTexture()
+    map.repeat.x *= -1 // u runs right to left when the ring is seen from inside
+    return { boards: band(74.5, 0.1, 1.15), ribbon: band(96.9, 14.5, 16.2), map }
+  }, [])
+  useFrame((_, dt) => {
+    if (!still) map.offset.x += dt * 0.006
+  })
+  return [boards, ribbon].map((g, i) => (
+    <mesh key={i} geometry={g}>
+      <meshBasicMaterial map={map} side={THREE.BackSide} color="#d8d8d8" />
+      <mesh geometry={g}>
+        <meshLambertMaterial color="#141b18" />
+      </mesh>
+    </mesh>
+  ))
+}
+
+function BigScreens() {
+  const match = useWorld((s) => s.match)
+  const cinema = useWorld((s) => s.station === 'cinema')
+  const { texture, ctx } = useMemo(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1024
+    canvas.height = 576
+    const t = new THREE.CanvasTexture(canvas)
+    t.colorSpace = THREE.SRGBColorSpace
+    t.anisotropy = 8
+    return { texture: t, ctx: canvas.getContext('2d') }
   }, [])
 
+  useEffect(() => {
+    let timer
+    const paint = (moment) => {
+      paintScreen(ctx, 1024, 576, { match, station: cinema ? 'cinema' : '', moment })
+      texture.needsUpdate = true
+    }
+    paint()
+    document.fonts?.load('700 100px "Barlow Condensed"').then(() => paint())
+    const off = onMoment((play) => {
+      if (!['FOUR', 'SIX', 'WICKET'].includes(play.kind) || cinema) return
+      paint(play.kind)
+      clearTimeout(timer)
+      timer = setTimeout(() => paint(), 1400)
+    })
+    return () => {
+      off()
+      clearTimeout(timer)
+    }
+  }, [match, cinema, ctx, texture])
+
+  return [1, -1].map((s) => (
+    <group key={s} position={[0, 45, s * 116]} rotation={[s * -0.12, s > 0 ? Math.PI : 0, 0, 'YXZ']}>
+      <mesh position-z={-0.6}>
+        <boxGeometry args={[42, 24.4, 1]} />
+        <meshLambertMaterial color="#141b18" />
+      </mesh>
+      <mesh>
+        <planeGeometry args={[40, 22.5]} />
+        <meshBasicMaterial map={texture} toneMapped={false} fog={false} />
+      </mesh>
+    </group>
+  ))
+}
+
+export function StadiumScene() {
+  const { config } = useGraphics()
   return (
     <>
-      <StadiumLighting />
-
-      {/* Natural Cricket Outfield Turf */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <circleGeometry args={[40, 64]} />
-        <meshStandardMaterial color="#134e2a" roughness={0.92} />
-      </mesh>
-      {[12, 22, 31].map((r, i) => (
-        <mesh key={r} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.008, 0]} receiveShadow>
-          <ringGeometry args={[r, r + 4.2, 64]} />
-          <meshStandardMaterial color={i % 2 === 0 ? '#165a31' : '#104425'} roughness={0.92} />
+      <Turf />
+      <Markings />
+      <Wicket z={STUMPS_Z} striker />
+      <Wicket z={-STUMPS_Z} />
+      <LedBoards still={config.reducedMotion} />
+      <Stands />
+      <Crowd key={config.crowd} count={config.crowd} still={config.reducedMotion} />
+      <BigScreens />
+      {/* Sight screens behind each bowler's arm */}
+      {[1, -1].map((s) => (
+        <mesh key={s} position={[0, 3.2, s * 71.4]}>
+          <boxGeometry args={[11, 5.6, 0.3]} />
+          <meshLambertMaterial color="#d8d6cc" />
         </mesh>
       ))}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.015, 0]}>
-        <ringGeometry args={[17.8, 18.0, 64]} />
-        <meshBasicMaterial color="#ffffff" transparent opacity={0.45} />
-      </mesh>
-
-      {/* Boundary Rope */}
-      <mesh rotation={[Math.PI / 2, 0, 0]} position={[0, 0.08, 0]}>
-        <torusGeometry args={[35.5, 0.16, 8, 96]} />
-        <meshStandardMaterial color="#d4af37" emissive="#b45309" emissiveIntensity={0.25} />
-      </mesh>
-
-      {/* 22-Yard Pitch & Creases */}
-      <mesh position={[0, 0.02, 0]} receiveShadow>
-        <boxGeometry args={[3.05, 0.04, 22.5]} />
-        <meshStandardMaterial color="#c2a375" roughness={0.85} />
-      </mesh>
-      {[9.4, -9.4, 10.6, -10.6].map((z, idx) => (
-        <mesh key={idx} position={[0, 0.045, z]}>
-          <boxGeometry args={[2.8, 0.01, 0.06]} />
-          <meshBasicMaterial color="#f8fafc" />
-        </mesh>
-      ))}
-
-      <Stumps z={10.65} scatter={Boolean(latestBall?.wicket)} reducedMotion={config.reducedMotion} />
-      <Stumps z={-10.65} scatter={false} reducedMotion={config.reducedMotion} />
-
-      {/* Perimeter LED Ad Boards */}
-      {adBoards.map((b, i) => (
-        <mesh key={i} position={b.pos} rotation={[0, b.rotY, 0]}>
-          <boxGeometry args={[10.5, 1.25, 0.35]} />
-          <meshStandardMaterial color={b.color} emissive={b.color} emissiveIntensity={0.25} roughness={0.45} />
-        </mesh>
-      ))}
-
-      {/* Multi-Tier Spectator Stands & Roof Canopy */}
-      {[
-        { rTop: 43, rBot: 40, h: 4.2, y: 2.1, col: '#111827' },
-        { rTop: 48, rBot: 43.2, h: 4.8, y: 5.5, col: '#1f2937' },
-        { rTop: 52, rBot: 48.2, h: 2.4, y: 9.2, col: '#0b1120' },
-      ].map((t, i) => (
-        <mesh key={i} position={[0, t.y, 0]} receiveShadow>
-          <cylinderGeometry args={[t.rTop, t.rBot, t.h, 48, 1, true]} />
-          <meshStandardMaterial color={t.col} side={THREE.DoubleSide} roughness={0.82} />
-        </mesh>
-      ))}
-      <mesh position={[0, 12.2, 0]} rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[49, 2.2, 8, 48]} />
-        <meshStandardMaterial color="#0b1324" metalness={0.5} roughness={0.45} />
-      </mesh>
-
-      {/* Giant 3D Stadium Scoreboard */}
-      <group position={[0, 14.5, -49]}>
-        <mesh>
-          <boxGeometry args={[20, 7.5, 0.9]} />
-          <meshStandardMaterial color="#090d16" metalness={0.7} roughness={0.3} />
-        </mesh>
-        <mesh position={[0, 0, 0.48]}>
-          <planeGeometry args={[19, 6.6]} />
-          <meshBasicMaterial color="#0b1715" />
-        </mesh>
-        {showHudScoreboard && match && (
-          <Html position={[0, 0, 0.55]} transform distanceFactor={36} center zIndexRange={[1, 0]}>
-            <div className="pointer-events-none w-72 rounded-xl border border-amber-400/50 bg-[#0b111d]/95 px-4 py-3 text-center shadow-2xl">
-              <div className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
-                {match.team_a_short} vs {match.team_b_short} · {match.status?.toUpperCase()}
-              </div>
-              <div className="mt-1 font-display text-3xl font-bold text-white tabular-nums">
-                {match.score?.runs ?? 0}/{match.score?.wickets ?? 0}
-                <span className="ml-2 text-base text-slate-300">({match.score?.overs ?? '0.0'})</span>
-              </div>
-              <div className="mt-0.5 font-mono text-[11px] text-emerald-300">
-                CRR {(match.score?.run_rate ?? 0).toFixed(2)}
-                {match.score?.target ? ` · TARGET ${match.score.target}` : ''}
-              </div>
-            </div>
-          </Html>
-        )}
-      </group>
-
-      <InstancedSpectators count={config.spectators} excited={excited} reducedMotion={config.reducedMotion} />
-
-      <CricketPlayers
-        latestBall={latestBall}
-        ballTriggerKey={ballTriggerKey}
-        reducedMotion={config.reducedMotion}
-      />
-      <CricketBall3D
-        latestBall={latestBall}
-        ballTriggerKey={ballTriggerKey}
-        reducedMotion={config.reducedMotion}
-      />
-
-      <CameraController cameraMode={cameraMode} autoOrbit={autoOrbit} reducedMotion={config.reducedMotion} />
     </>
   )
 }

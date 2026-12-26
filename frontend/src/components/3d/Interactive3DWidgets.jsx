@@ -1,304 +1,433 @@
-import { useMemo, useRef, useState } from 'react'
-import { useFrame } from '@react-three/fiber'
-import { Float, Html, OrbitControls, Sparkles } from '@react-three/drei'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
-import { SceneShell, Default2DFallback } from './SceneShell'
 import { useGraphics } from '../../context/GraphicsContext'
+import { SERIES } from '../../lib/teams'
+import { EXHIBIT, EXHIBIT_YAW } from '../../world/cameras'
+import { canvasTexture, drawText, labelTexture } from '../../world/textures'
+import { useWorld, world } from '../../world/worldStore'
+import { LeatherBall } from './CricketBall3D'
 
-/* -------------------------------------------------------------------------- */
-/* 1. 3D PREDICTION ARENA (0-5, 6-10, 11+ Floating Interactive 3D Pods)       */
-/* -------------------------------------------------------------------------- */
-function PredictionPod({ position, label, sublabel, color, selected, disabled, onSelect, reducedMotion }) {
-  const meshRef = useRef()
-  const [hovered, setHovered] = useState(false)
+const GOLD = '#d9a941'
+const damp = THREE.MathUtils.damp
 
-  useFrame((_, delta) => {
-    if (!meshRef.current) return
-    const targetScale = selected ? 1.18 : hovered && !disabled ? 1.09 : 1.0
-    meshRef.current.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), delta * 7)
-    if (!reducedMotion) {
-      meshRef.current.rotation.y += delta * (selected ? 1.1 : 0.4)
-    }
-  })
-
-  return (
-    <Float speed={reducedMotion ? 0 : 2} rotationIntensity={0.15} floatIntensity={0.55}>
-      <group
-        position={position}
-        onClick={(e) => {
-          e.stopPropagation()
-          if (!disabled) onSelect()
-        }}
-        onPointerOver={(e) => {
-          e.stopPropagation()
-          setHovered(true)
-          document.body.style.cursor = disabled ? 'not-allowed' : 'pointer'
-        }}
-        onPointerOut={() => {
-          setHovered(false)
-          document.body.style.cursor = 'auto'
-        }}
-      >
-        <mesh ref={meshRef} castShadow>
-          <octahedronGeometry args={[1.45, 1]} />
-          <meshStandardMaterial
-            color={selected ? color : '#0f172a'}
-            emissive={color}
-            emissiveIntensity={selected ? 0.75 : hovered ? 0.45 : 0.2}
-            roughness={0.25}
-            metalness={0.65}
-            wireframe={!selected && !hovered}
-          />
-        </mesh>
-        {/* Outer halo ring */}
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <torusGeometry args={[2.0, selected ? 0.08 : 0.04, 12, 48]} />
-          <meshBasicMaterial color={color} transparent opacity={selected ? 0.95 : 0.45} />
-        </mesh>
-
-        <Html position={[0, -2.55, 0]} center zIndexRange={[1, 0]}>
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={onSelect}
-            className={`whitespace-nowrap rounded-xl border px-3.5 py-1.5 text-center backdrop-blur-md transition ${
-              selected
-                ? 'border-emerald-400 bg-emerald-500/25 text-white shadow-lg shadow-emerald-500/30'
-                : 'border-slate-700 bg-slate-900/85 text-slate-200 hover:border-emerald-400/60'
-            } disabled:opacity-50`}
-          >
-            <div className="font-display text-sm font-bold">{label}</div>
-            <div className="text-[10px] text-slate-300">{sublabel}</div>
-          </button>
-        </Html>
-      </group>
-    </Float>
-  )
+function useLabel(make, deps) {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const texture = useMemo(make, deps)
+  useEffect(() => () => texture.dispose(), [texture])
+  return texture
 }
 
-export function PredictionArena3D({ selectedChoice, onSelect, disabled }) {
+function useCursor() {
+  const gl = useThree((s) => s.gl)
+  useEffect(() => () => void (gl.domElement.style.cursor = ''), [gl])
+  return (c) => (gl.domElement.style.cursor = c)
+}
+
+/* ---------------------------- prediction arena ---------------------------- */
+
+const PODS = [
+  { value: '0-5', range: '0–5', note: 'QUIET OVER', balls: 1 },
+  { value: '6-10', range: '6–10', note: 'STEADY OVER', balls: 2 },
+  { value: '11+', range: '11+', note: 'BIG OVER', balls: 3 },
+]
+
+function Pod({ pod, x, selected, disabled, onSelect }) {
   const { config } = useGraphics()
-  if (!config.use3D) {
-    return <Default2DFallback title="3D Prediction Arena" subtitle="Select 0–5, 6–10, or 11+ runs below" />
-  }
-
+  const [hover, setHover] = useState(false)
+  const cursor = useCursor()
+  const body = useRef()
+  const balls = useRef()
+  const label = useLabel(
+    () =>
+      labelTexture(
+        [
+          { text: pod.range, y: 0.4, size: 190, weight: 700, color: selected ? '#14110a' : '#f4f1e8' },
+          { text: pod.note, y: 0.82, size: 46, color: selected ? '#3b2d0c' : '#d9a941', spacing: '4px' },
+        ],
+        { w: 512, h: 320, bg: selected ? GOLD : '#101a16' }
+      ),
+    [selected]
+  )
+  useFrame((_, dt) => {
+    const y = selected ? 0.75 : hover && !disabled ? 0.3 : 0
+    body.current.position.y = config.reducedMotion ? y : damp(body.current.position.y, y, 9, dt)
+    if (!config.reducedMotion) balls.current.rotation.y += dt * (selected ? 1.6 : 0.5)
+  })
   return (
-    <SceneShell camera={{ position: [0, 2.5, 11.5], fov: 44 }} className="h-[300px] sm:h-[340px] w-full rounded-3xl overflow-hidden border border-slate-800/90">
-      <ambientLight intensity={0.5} />
-      <directionalLight position={[6, 12, 8]} intensity={1.4} color="#f8fafc" />
-      <pointLight position={[0, 4, 4]} intensity={1.5} color="#10b981" />
-      <Sparkles count={config.particles} scale={16} size={2} speed={config.reducedMotion ? 0 : 0.35} color="#10b981" />
-
-      <PredictionPod
-        position={[-4.2, 0.5, 0]}
-        label="0–5 Runs"
-        sublabel="Tight / Wicket"
-        color="#38bdf8"
-        selected={selectedChoice === '0-5'}
-        disabled={disabled}
-        onSelect={() => onSelect('0-5')}
-        reducedMotion={config.reducedMotion}
-      />
-      <PredictionPod
-        position={[0, 0.9, 0.6]}
-        label="6–10 Runs"
-        sublabel="Balanced Over"
-        color="#10b981"
-        selected={selectedChoice === '6-10'}
-        disabled={disabled}
-        onSelect={() => onSelect('6-10')}
-        reducedMotion={config.reducedMotion}
-      />
-      <PredictionPod
-        position={[4.2, 0.5, 0]}
-        label="11+ Runs"
-        sublabel="Big Boundaries"
-        color="#f59e0b"
-        selected={selectedChoice === '11+'}
-        disabled={disabled}
-        onSelect={() => onSelect('11+')}
-        reducedMotion={config.reducedMotion}
-      />
-
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -3.2, 0]}>
-        <circleGeometry args={[14, 48]} />
-        <meshStandardMaterial color="#091a24" roughness={0.9} />
+    <group
+      position-x={x}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (!disabled) onSelect(pod.value)
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation()
+        setHover(true)
+        cursor(disabled ? 'not-allowed' : 'pointer')
+      }}
+      onPointerOut={() => {
+        setHover(false)
+        cursor('')
+      }}
+    >
+      <mesh position-y={0.12} receiveShadow castShadow>
+        <cylinderGeometry args={[1.75, 1.85, 0.24, 48]} />
+        <meshStandardMaterial color="#18211d" roughness={0.6} />
       </mesh>
-      <OrbitControls enableZoom={false} maxPolarAngle={Math.PI / 2 - 0.1} minPolarAngle={0.4} />
-    </SceneShell>
+      <group ref={body}>
+        <mesh position-y={1.05} castShadow>
+          <cylinderGeometry args={[1.35, 1.45, 1.6, 48]} />
+          <meshStandardMaterial color={selected ? '#3a2f14' : '#1c2722'} roughness={0.5} metalness={0.2} />
+        </mesh>
+        <mesh position-y={1.86}>
+          <cylinderGeometry args={[1.4, 1.4, 0.05, 48]} />
+          <meshStandardMaterial color={GOLD} roughness={0.35} metalness={0.7} emissive={GOLD} emissiveIntensity={selected ? 0.5 : 0.06} />
+        </mesh>
+        <mesh position={[0, 1.02, 1.5]} rotation-x={-0.06}>
+          <planeGeometry args={[2.25, 1.4]} />
+          <meshBasicMaterial map={label} toneMapped={false} />
+        </mesh>
+        <group ref={balls} position-y={2.45}>
+          {Array.from({ length: pod.balls }, (_, i) => {
+            const a = (i / pod.balls) * Math.PI * 2
+            const r = pod.balls === 1 ? 0 : 0.62
+            return <LeatherBall key={i} detail={0} branded={false} scale={0.44} position={[Math.cos(a) * r, 0, Math.sin(a) * r]} rotation={[0.5, a, 0.4]} />
+          })}
+        </group>
+      </group>
+    </group>
   )
 }
 
-/* -------------------------------------------------------------------------- */
-/* 2. 3D CHAMPIONSHIP LEADERBOARD PODIUM (Gold, Silver, Bronze)               */
-/* -------------------------------------------------------------------------- */
-function PodiumColumn({ position, height, color, entry, medal, reducedMotion }) {
+function PredictionArena() {
+  const pods = useWorld((s) => s.pods)
+  if (!pods) return null
+  return PODS.map((p, i) => (
+    <Pod key={p.value} pod={p} x={(i - 1) * 4} selected={pods.choice === p.value} disabled={pods.disabled} onSelect={pods.onSelect} />
+  ))
+}
+
+/* --------------------------------- podium --------------------------------- */
+
+const CUP = new THREE.LatheGeometry(
+  [[0, 0], [0.34, 0], [0.34, 0.1], [0.14, 0.18], [0.09, 0.34], [0.12, 0.46], [0.36, 0.66], [0.46, 0.98], [0.47, 1.2], [0.43, 1.2], [0.4, 0.98], [0, 0.72]].map(([r, y]) => new THREE.Vector2(r, y)),
+  32
+)
+
+function Trophy({ color, scale }) {
+  const ref = useRef()
+  const { config } = useGraphics()
+  useFrame((_, dt) => {
+    if (!config.reducedMotion) ref.current.rotation.y += dt * 0.5
+  })
   return (
-    <group position={position}>
-      <mesh position={[0, height / 2, 0]} castShadow receiveShadow>
-        <boxGeometry args={[2.3, height, 2.3]} />
-        <meshStandardMaterial color="#0f172a" metalness={0.65} roughness={0.28} />
+    <group ref={ref} scale={scale}>
+      <mesh geometry={CUP} castShadow>
+        <meshStandardMaterial color={color} metalness={0.55} roughness={0.28} emissive={color} emissiveIntensity={0.12} side={THREE.DoubleSide} />
       </mesh>
-      <mesh position={[0, height + 0.06, 0]}>
-        <boxGeometry args={[2.4, 0.12, 2.4]} />
-        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.45} metalness={0.8} roughness={0.2} />
-      </mesh>
-      <Float speed={reducedMotion ? 0 : 1.8} floatIntensity={0.35}>
-        <mesh position={[0, height + 0.85, 0]}>
-          <octahedronGeometry args={[0.38, 0]} />
-          <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.6} metalness={0.8} roughness={0.2} />
+      {[1, -1].map((s) => (
+        <mesh key={s} position={[s * 0.47, 0.9, 0]}>
+          <torusGeometry args={[0.2, 0.035, 8, 20]} />
+          <meshStandardMaterial color={color} metalness={0.55} roughness={0.3} />
         </mesh>
-      </Float>
-      {entry && (
-        <Html position={[0, height + 1.85, 0]} center zIndexRange={[1, 0]}>
-          <div className="whitespace-nowrap rounded-xl border border-slate-700/90 bg-[#070e1d]/95 px-3 py-1.5 text-center shadow-xl">
-            <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color }}>
-              {medal} · #{entry.rank}
-            </div>
-            <div className="font-display text-sm font-bold text-white">{entry.username}</div>
-            <div className="font-mono text-xs font-bold text-emerald-400">{entry.points} pts</div>
-          </div>
-        </Html>
+      ))}
+    </group>
+  )
+}
+
+function PodiumStep({ x, height, color, place, row }) {
+  const label = useLabel(
+    () =>
+      labelTexture(
+        [
+          { text: String(place), y: 0.2, size: 150, weight: 700, color },
+          { text: row ? row.username : 'Open', y: 0.55, size: 74, weight: 600, color: row ? '#f4f1e8' : '#7d867f' },
+          { text: row ? `${row.points} pts` : 'No entry yet', y: 0.8, size: 54, color: row ? '#e2b553' : '#7d867f' },
+        ],
+        { w: 512, h: 420, bg: '#101a16' }
+      ),
+    [row?.username, row?.points, place]
+  )
+  return (
+    <group position-x={x}>
+      <mesh position-y={height / 2} castShadow receiveShadow>
+        <boxGeometry args={[3, height, 2.6]} />
+        <meshStandardMaterial color="#1b2621" roughness={0.55} />
+      </mesh>
+      <mesh position-y={height + 0.04}>
+        <boxGeometry args={[3.06, 0.08, 2.66]} />
+        <meshStandardMaterial color={color} metalness={0.55} roughness={0.35} emissive={color} emissiveIntensity={0.15} />
+      </mesh>
+      <mesh position={[0, height - 1.12, 1.32]}>
+        <planeGeometry args={[2.6, 2.13]} />
+        <meshBasicMaterial map={label} toneMapped={false} />
+      </mesh>
+      {row && (
+        <group position-y={height + 0.08}>
+          <Trophy color={color} scale={place === 1 ? 1.45 : 1.05} />
+        </group>
       )}
     </group>
   )
 }
 
-export function LeaderboardPodium3D({ topThree = [] }) {
-  const { config } = useGraphics()
-  if (!config.use3D || topThree.length === 0) return null
-
-  const first = topThree.find((r) => r.rank === 1) || topThree[0]
-  const second = topThree.find((r) => r.rank === 2) || topThree[1]
-  const third = topThree.find((r) => r.rank === 3) || topThree[2]
-
+function Podium() {
+  const rows = useWorld((s) => s.podium)
   return (
-    <SceneShell camera={{ position: [0, 4.4, 11.5], fov: 42 }} className="h-[310px] w-full rounded-3xl overflow-hidden border border-slate-800/90">
-      <ambientLight intensity={0.55} />
-      <directionalLight position={[6, 12, 8]} intensity={1.5} color="#f8fafc" />
-      <pointLight position={[0, 6, 3]} intensity={1.5} color="#fbbf24" />
-      <Sparkles count={config.particles} scale={14} size={2.2} speed={config.reducedMotion ? 0 : 0.4} color="#fbbf24" />
-
-      <PodiumColumn position={[-3.1, -1.6, 0]} height={2.3} color="#cbd5e1" entry={second} medal="SILVER" reducedMotion={config.reducedMotion} />
-      <PodiumColumn position={[0, -1.6, 0.35]} height={3.3} color="#fbbf24" entry={first} medal="GOLD" reducedMotion={config.reducedMotion} />
-      <PodiumColumn position={[3.1, -1.6, 0]} height={1.7} color="#fb923c" entry={third} medal="BRONZE" reducedMotion={config.reducedMotion} />
-
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.6, 0]}>
-        <circleGeometry args={[12, 48]} />
-        <meshStandardMaterial color="#091322" roughness={0.85} />
-      </mesh>
-      <OrbitControls enableZoom={false} maxPolarAngle={Math.PI / 2 - 0.08} minPolarAngle={0.35} />
-    </SceneShell>
+    <>
+      <PodiumStep x={-3.15} height={2.7} color="#c9cdc8" place={2} row={rows[1]} />
+      <PodiumStep x={0} height={3.5} color="#e0ae3d" place={1} row={rows[0]} />
+      <PodiumStep x={3.15} height={2.35} color="#b9793f" place={3} row={rows[2]} />
+    </>
   )
 }
 
-/* -------------------------------------------------------------------------- */
-/* 3. 3D HOLOGRAPHIC GEMINI AI ORB                                            */
-/* -------------------------------------------------------------------------- */
-function HologramOrb({ thinking, reducedMotion }) {
-  const coreRef = useRef()
-  const ring1Ref = useRef()
-  const ring2Ref = useRef()
+/* -------------------------------- analytics -------------------------------- */
 
-  useFrame((_, delta) => {
-    if (reducedMotion) return
-    const mult = thinking ? 3.2 : 1.0
-    if (coreRef.current) {
-      coreRef.current.rotation.y += delta * 0.7 * mult
-      coreRef.current.rotation.x += delta * 0.3 * mult
-    }
-    if (ring1Ref.current) ring1Ref.current.rotation.z += delta * 0.9 * mult
-    if (ring2Ref.current) ring2Ref.current.rotation.x -= delta * 0.8 * mult
+const BAR = new THREE.BoxGeometry(0.62, 1, 0.62).translate(0, 0.5, 0) // base at y = 0
+
+function OverBar({ x, z, over, max, color, series, active }) {
+  const { config } = useGraphics()
+  const cursor = useCursor()
+  const ref = useRef()
+  const h = Math.max(0.08, (over.runs / max) * 6)
+  useFrame((_, dt) => {
+    ref.current.scale.y = config.reducedMotion ? h : damp(ref.current.scale.y, h, 6, dt)
   })
-
-  const color = thinking ? '#38bdf8' : '#10b981'
-  return (
-    <Float speed={reducedMotion ? 0 : 2.2} floatIntensity={0.4}>
-      <group>
-        <mesh ref={coreRef}>
-          <icosahedronGeometry args={[1.25, 2]} />
-          <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.75} wireframe />
-        </mesh>
-        <mesh>
-          <sphereGeometry args={[0.78, 24, 24]} />
-          <meshStandardMaterial color="#ecfdf5" emissive={color} emissiveIntensity={0.9} roughness={0.2} />
-        </mesh>
-        <mesh ref={ring1Ref} rotation={[Math.PI / 3, 0.2, 0]}>
-          <torusGeometry args={[1.85, 0.045, 12, 64]} />
-          <meshBasicMaterial color={color} transparent opacity={0.75} />
-        </mesh>
-        <mesh ref={ring2Ref} rotation={[-Math.PI / 3, 0.4, 0]}>
-          <torusGeometry args={[2.15, 0.035, 12, 64]} />
-          <meshBasicMaterial color="#38bdf8" transparent opacity={0.55} />
-        </mesh>
-      </group>
-    </Float>
-  )
-}
-
-export function AskOrb3D({ thinking = false }) {
-  const { config } = useGraphics()
-  if (!config.use3D) {
-    return <Default2DFallback title="Gemini AI Analyst" subtitle={thinking ? 'Analyzing match stats...' : 'Ready for questions'} />
+  const show = (on) => {
+    world.set({ barFocus: on ? { series, over: over.over } : null })
+    cursor(on ? 'pointer' : '')
   }
   return (
-    <SceneShell camera={{ position: [0, 0.4, 6.2], fov: 44 }} className="h-44 sm:h-52 w-full rounded-3xl overflow-hidden border border-slate-800/90">
-      <ambientLight intensity={0.45} />
-      <pointLight position={[3, 4, 4]} intensity={2} color={thinking ? '#38bdf8' : '#10b981'} />
-      <Sparkles count={config.particles} scale={8} size={2.2} speed={config.reducedMotion ? 0 : thinking ? 1.4 : 0.45} color={thinking ? '#38bdf8' : '#10b981'} />
-      <HologramOrb thinking={thinking} reducedMotion={config.reducedMotion} />
-      <OrbitControls enableZoom={false} enablePan={false} />
-    </SceneShell>
-  )
-}
-
-/* -------------------------------------------------------------------------- */
-/* 4. 3D ROTATABLE OVER-BY-OVER CRICKET ANALYTICS BARS                        */
-/* -------------------------------------------------------------------------- */
-export function AnalyticsBars3D({ overs = [] }) {
-  const { config } = useGraphics()
-  const maxRuns = useMemo(() => Math.max(12, ...overs.map((o) => o.runs || 0)), [overs])
-
-  if (!config.use3D) {
-    return <Default2DFallback title="3D Over Analytics" subtitle="Switch quality to Low/Med/High/Ultra for 3D rotatable bars" />
-  }
-
-  return (
-    <SceneShell camera={{ position: [0, 7.5, 17], fov: 44 }} className="h-[340px] w-full rounded-3xl overflow-hidden border border-slate-800/90">
-      <ambientLight intensity={0.55} />
-      <directionalLight position={[8, 16, 10]} intensity={1.4} color="#f8fafc" />
-      <pointLight position={[0, 8, 2]} intensity={1.2} color="#10b981" />
-
-      <group position={[-(Math.max(overs.length - 1, 0) * 1.15) / 2, -2.5, 0]}>
-        {overs.map((ov, idx) => {
-          const h = Math.max(0.35, (ov.runs / maxRuns) * 6.2)
-          const color = ov.wickets > 0 ? '#f43f5e' : ov.runs >= 11 ? '#f59e0b' : ov.runs >= 6 ? '#10b981' : '#38bdf8'
-          return (
-            <group key={ov.over} position={[idx * 1.15, 0, 0]}>
-              <mesh position={[0, h / 2, 0]} castShadow>
-                <boxGeometry args={[0.72, h, 0.72]} />
-                <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.28} roughness={0.3} metalness={0.35} />
-              </mesh>
-              <Html position={[0, h + 0.45, 0]} center zIndexRange={[1, 0]}>
-                <span className="pointer-events-none font-mono text-xs font-bold text-white drop-shadow">
-                  {ov.runs}
-                </span>
-              </Html>
-              <Html position={[0, -0.45, 0.55]} center zIndexRange={[1, 0]}>
-                <span className="pointer-events-none font-mono text-[10px] font-semibold text-slate-400">
-                  {`O${ov.over}`}
-                </span>
-              </Html>
-            </group>
-          )
-        })}
-      </group>
-
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -2.55, 0]}>
-        <planeGeometry args={[32, 12]} />
-        <meshStandardMaterial color="#091322" roughness={0.9} />
+    <group position={[x, 0, z]}>
+      <mesh
+        ref={ref}
+        geometry={BAR}
+        scale-y={0.05}
+        castShadow
+        onPointerOver={(e) => (e.stopPropagation(), show(true))}
+        onPointerOut={() => show(false)}
+        onClick={(e) => (e.stopPropagation(), show(true))}
+      >
+        <meshStandardMaterial color={active ? '#fff3cf' : color} roughness={0.5} emissive={color} emissiveIntensity={active ? 0.5 : 0.1} />
       </mesh>
-      <OrbitControls enableDamping dampingFactor={0.08} maxPolarAngle={Math.PI / 2 - 0.08} minDistance={8} maxDistance={28} />
-    </SceneShell>
+      {Array.from({ length: over.wickets }, (_, i) => (
+        <mesh key={i} position-y={h + 0.32 + i * 0.5} castShadow>
+          <sphereGeometry args={[0.22, 16, 12]} />
+          <meshStandardMaterial color="#b3291f" roughness={0.4} emissive="#b3291f" emissiveIntensity={0.25} />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
+function OverBars() {
+  const bars = useWorld((s) => s.bars)
+  const focus = useWorld((s) => s.barFocus)
+  const count = Math.max(1, ...(bars || []).map((b) => b.overs.length))
+  const max = Math.max(12, ...(bars || []).flatMap((b) => b.overs.map((o) => o.runs)))
+  const step = Math.min(1.05, 17 / count)
+  const axis = useLabel(() => axisTexture(count), [count])
+  useEffect(() => () => world.set({ barFocus: null }), [])
+  if (!bars?.length) return null
+  const x0 = (-(count - 1) * step) / 2
+  return (
+    <>
+      <mesh position-y={0.06} receiveShadow>
+        <boxGeometry args={[count * step + 1, 0.12, bars.length * 1.5 + 2]} />
+        <meshStandardMaterial color="#18221d" roughness={0.8} />
+      </mesh>
+      <mesh rotation-x={-Math.PI / 2} position={[0, 0.13, bars.length * 0.75 + 0.45]}>
+        <planeGeometry args={[count * step, 0.8]} />
+        <meshBasicMaterial map={axis} toneMapped={false} />
+      </mesh>
+      {bars.map((b, s) =>
+        b.overs.map((o, i) => (
+          <OverBar
+            key={`${s}-${o.over}`}
+            x={x0 + i * step}
+            z={(s - (bars.length - 1) / 2) * -1.5}
+            over={o}
+            max={max}
+            color={SERIES[s % 2]}
+            series={s}
+            active={focus?.series === s && focus?.over === o.over}
+          />
+        ))
+      )}
+    </>
+  )
+}
+
+function axisTexture(count) {
+  return canvasTexture(2048, 96, (c, w, h) => {
+    c.fillStyle = '#18221d'
+    c.fillRect(0, 0, w, h)
+    for (let i = 0; i < count; i++) drawText(c, String(i + 1), ((i + 0.5) * w) / count, h / 2 + 4, { size: 64, color: '#c9cdc2' })
+  })
+}
+
+/* --------------------------------- AI orb --------------------------------- */
+
+const ORB_VERT = `varying vec3 vN, vV, vP; void main(){ vP=position; vN=normalize(normalMatrix*normal); vec4 mv=modelViewMatrix*vec4(position,1.); vV=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }`
+const ORB_FRAG = `uniform float uTime, uThink; varying vec3 vN, vV, vP;
+void main(){
+  float rim = pow(1.-abs(dot(vN,vV)), 1.7);
+  float scan = .72+.28*sin(vP.y*62.-uTime*(3.+uThink*9.));
+  float pulse = .5+.5*sin(uTime*(1.4+uThink*6.));
+  vec3 c = mix(vec3(.62,.86,.70), vec3(1.,.76,.32), .35+.65*uThink*pulse);
+  float seam = smoothstep(.03,.0,abs(abs(vP.y)-.07));
+  float stitch = seam*step(.45,fract(atan(vP.z,vP.x)*16.));
+  gl_FragColor = vec4(c*(1.2+uThink*.5), (rim*.85+.09)*scan + stitch*.8);
+}`
+
+function AiOrb() {
+  const { config } = useGraphics()
+  const thinking = useWorld((s) => s.thinking)
+  const ball = useRef()
+  const rings = useRef()
+  const uniforms = useMemo(() => ({ uTime: { value: 0 }, uThink: { value: 0 } }), [])
+  useFrame((_, dt) => {
+    uniforms.uThink.value = damp(uniforms.uThink.value, thinking ? 1 : 0, 5, dt)
+    if (config.reducedMotion) return
+    uniforms.uTime.value += dt
+    const speed = 0.35 + uniforms.uThink.value * 2.2
+    ball.current.rotation.y += dt * speed
+    ball.current.position.y = 2.9 + Math.sin(uniforms.uTime.value * 1.1) * 0.09
+    rings.current.children.forEach((r, i) => (r.rotation.z += dt * speed * (i % 2 ? -0.7 : 0.9)))
+  })
+  return (
+    <>
+      <mesh position-y={0.16} castShadow receiveShadow>
+        <cylinderGeometry args={[1.25, 1.5, 0.32, 48]} />
+        <meshStandardMaterial color="#18211d" roughness={0.5} metalness={0.3} />
+      </mesh>
+      <mesh position-y={0.34} rotation-x={-Math.PI / 2}>
+        <ringGeometry args={[0.75, 1.05, 64]} />
+        <meshBasicMaterial color="#e8c06a" />
+      </mesh>
+      <mesh position-y={1.5}>
+        <cylinderGeometry args={[1.35, 0.8, 2.3, 48, 1, true]} />
+        <meshBasicMaterial color="#d9c98a" transparent opacity={0.07} side={THREE.DoubleSide} depthWrite={false} blending={THREE.AdditiveBlending} />
+      </mesh>
+      <group ref={ball} position-y={2.9} rotation-z={0.35}>
+        <mesh scale={1.25}>
+          <sphereGeometry args={[1, 64, 48]} />
+          <shaderMaterial uniforms={uniforms} vertexShader={ORB_VERT} fragmentShader={ORB_FRAG} transparent depthWrite={false} side={THREE.DoubleSide} />
+        </mesh>
+      </group>
+      <group ref={rings} position-y={2.9}>
+        {[[1.75, 1.3, 0.2], [1.95, 1.75, -0.35]].map(([r, tiltX, tiltY]) => (
+          <mesh key={r} rotation={[tiltX, tiltY, 0]}>
+            <torusGeometry args={[r, 0.012, 6, 90, Math.PI * 1.55]} />
+            <meshBasicMaterial color="#e8c06a" transparent opacity={0.7} />
+          </mesh>
+        ))}
+      </group>
+    </>
+  )
+}
+
+/* ------------------------------- fan lounge ------------------------------- */
+
+// Seats in front of the lounge camera where the latest messages are held up as placards
+const SEATS = [[84.5, 9.9, 12.5], [82.6, 9.1, 17.5], [80.6, 8.2, 11], [79.5, 7.6, 21.5], [78.4, 6.9, 15.5]]
+
+function Placard({ seat, fan }) {
+  const label = useLabel(
+    () =>
+      labelTexture(
+        [
+          { text: fan.text.length > 26 ? `${fan.text.slice(0, 25)}…` : fan.text, y: 0.4, size: 92, weight: 700, color: '#17201b' },
+          { text: fan.username, y: 0.8, size: 46, color: '#6b4f14' },
+        ],
+        { w: 640, h: 256, bg: '#efe7d2' }
+      ),
+    [fan.id]
+  )
+  return (
+    <group position={seat} rotation-y={Math.PI / 2 + 0.22}>
+      <mesh>
+        <planeGeometry args={[2.9, 1.16]} />
+        <meshBasicMaterial map={label} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh position={[0, -1.1, -0.03]}>
+        <cylinderGeometry args={[0.03, 0.03, 1.4, 6]} />
+        <meshLambertMaterial color="#5b4a33" />
+      </mesh>
+    </group>
+  )
+}
+
+function FanLounge() {
+  const fans = useWorld((s) => s.fans)
+  return fans.slice(-SEATS.length).map((f, i) => <Placard key={f.id} fan={f} seat={SEATS[i]} />)
+}
+
+/* ------------------------------ landing, gate ------------------------------ */
+
+function HeroBall() {
+  const { config } = useGraphics()
+  const portrait = useThree((s) => s.size.width / s.size.height < 1)
+  const ref = useRef()
+  useFrame((_, dt) => {
+    ref.current.visible = world.get().scroll < 0.16 // the tour flies past it
+    if (config.reducedMotion) return
+    ref.current.rotation.y += dt * 0.38
+    ref.current.rotation.x += dt * 0.09
+  })
+  return (
+    <group position={portrait ? [0, 12.6, -53] : [-5.1, 9.2, -52.5]} rotation={[0.15, 0, -0.42]}>
+      <group ref={ref}>
+        <LeatherBall detail={config.detail} scale={portrait ? 1.9 : 2.5} />
+      </group>
+    </group>
+  )
+}
+
+function PlayersGate() {
+  const sign = useLabel(
+    () => labelTexture([{ text: 'STEP INSIDE THE GAME', y: 0.52, size: 120, weight: 700, color: '#e2b553', spacing: '10px' }], { w: 1400, h: 160, bg: '#0f1713' }),
+    []
+  )
+  return (
+    <group position={[0, 0, -57]}>
+      {[1, -1].map((s) => (
+        <mesh key={s} position={[s * 5.4, 2.6, -2]}>
+          <boxGeometry args={[4.2, 5.2, 6]} />
+          <meshStandardMaterial color="#2a3730" roughness={0.9} />
+        </mesh>
+      ))}
+      <mesh position={[0, 5, -2]}>
+        <boxGeometry args={[15, 1.5, 6]} />
+        <meshStandardMaterial color="#2a3730" roughness={0.9} />
+      </mesh>
+      <mesh position={[0, 5, -5.05]} rotation-y={Math.PI}>
+        <planeGeometry args={[7.4, 0.85]} />
+        <meshBasicMaterial map={sign} toneMapped={false} />
+      </mesh>
+    </group>
+  )
+}
+
+const EXHIBITS = { predictions: PredictionArena, leaderboard: Podium, analytics: OverBars, ask: AiOrb }
+
+/** Only the current page's exhibit is mounted, so the others cost nothing. */
+export function Interactive3DWidgets() {
+  const station = useWorld((s) => s.station)
+  const Exhibit = EXHIBITS[station]
+  return (
+    <>
+      {Exhibit && (
+        <group position={[EXHIBIT.x, 0.02, EXHIBIT.z]} rotation-y={EXHIBIT_YAW}>
+          <Exhibit />
+        </group>
+      )}
+      {station === 'home' && <HeroBall />}
+      {station === 'auth' && <PlayersGate />}
+      {station === 'chat' && <FanLounge />}
+      {station === 'lost' && <LeatherBall detail={1} scale={0.42} position={[-59, 0.42, -17.2]} rotation={[0.5, 2.2, 0.4]} />}
+    </>
   )
 }

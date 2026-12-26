@@ -1,98 +1,122 @@
 @import "tailwindcss";
+@import "@fontsource/barlow/400.css";
+@import "@fontsource/barlow/500.css";
+@import "@fontsource/barlow/600.css";
+@import "@fontsource/barlow-condensed/500.css";
+@import "@fontsource/barlow-condensed/600.css";
+@import "@fontsource/barlow-condensed/700.css";
 
+/* Phones held sideways: very little height, so things sit side by side */
+@custom-variant short (@media (max-height: 540px) and (max-width: 1023px));
+
+/* BOUNDARYVERSE design tokens. Gold marks the one thing to do or the one thing that matters. */
 @theme {
-  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
-  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-sans: "Barlow", system-ui, sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", system-ui, sans-serif;
+  --color-night: #0a0f0d;
+  --color-panel: #101714;
+  --color-raise: #1a2420;
+  --color-line: rgb(236 230 212 / 0.13);
+  --color-ink: #f4f1e8;
+  --color-muted: #abb4ab;
+  --color-gold: #e0b04a;
+  --color-gold-deep: #2a210d;
+  --color-turf: #86c293;
+  --color-wicket: #f08a72;
+  --radius-panel: 10px;
 }
 
 :root {
   color-scheme: dark;
-  --bg-base: #070c17;
-  --bg-surface: #0d1526;
-  --bg-elevated: #121c33;
-  --border-subtle: rgba(148, 163, 184, 0.12);
-  --accent-green: #10b981;
+  --nav: 3.75rem;
+  --tabs: 0rem;
+}
+@media (max-width: 1023px) {
+  :root {
+    --nav: 3.25rem;
+    --tabs: calc(3.5rem + env(safe-area-inset-bottom));
+  }
 }
 
-html,
+html {
+  background: var(--color-night);
+  scrollbar-color: rgb(236 230 212 / 0.25) transparent;
+}
 body {
-  background-color: var(--bg-base);
-  background-image:
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(16, 185, 129, 0.11), transparent),
-    radial-gradient(ellipse 60% 40% at 90% 10%, rgba(34, 197, 94, 0.05), transparent);
-  min-height: 100vh;
+  min-height: 100svh;
+  overflow-x: clip;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
-
-.font-display {
+:focus-visible {
+  outline: 2px solid var(--color-gold);
+  outline-offset: 2px;
+}
+button:not(:disabled),
+select {
+  cursor: pointer;
+}
+h1,
+h2,
+h3 {
   font-family: var(--font-display);
+  text-wrap: balance;
 }
 
-.tabular-nums {
+@utility panel {
+  background: rgb(14 21 18 / 0.86);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+}
+@utility num {
+  font-family: var(--font-display);
   font-variant-numeric: tabular-nums;
 }
+@utility scroll-x {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
 
-@keyframes pulse-live {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
+/* Page body lets clicks through to the 3D world; panels and controls take them back */
+.stage {
+  pointer-events: none;
+}
+.stage :is(.panel, a, button, input, select, form, iframe, summary, [data-solid]) {
+  pointer-events: auto;
+}
+
+@keyframes blink {
   50% {
-    opacity: 0.45;
-    transform: scale(0.92);
+    opacity: 0.3;
+  }
+}
+.blink {
+  animation: blink 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
-.animate-pulse-live {
-  animation: pulse-live 1.8s ease-in-out infinite;
-}
-
-@keyframes slide-in-up {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
+@utility field {
+  min-height: 2.75rem;
+  width: 100%;
+  min-width: 0;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(236 230 212 / 0.28);
+  background: var(--color-night);
+  padding-inline: 0.875rem;
+  font-size: 1rem; /* 16px stops iOS zooming in on focus */
+  color: var(--color-ink);
+  &::placeholder {
+    color: rgb(171 180 171 / 0.8);
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-slide-in {
-  animation: slide-in-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-@keyframes flash-green {
-  0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.45);
-  }
-  70% {
-    box-shadow: 0 0 0 12px rgba(16, 185, 129, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
-  }
-}
-
-.animate-flash-green {
-  animation: flash-green 0.85s ease-out;
-}
-
-/* Custom sleek scrollbars */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
-  border-radius: 999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(16, 185, 129, 0.45);
 }

@@ -1,174 +1,67 @@
 import { useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { motion } from 'framer-motion'
-import { Activity, Eye, EyeOff, Lock, Mail, User } from 'lucide-react'
+import { Navigate, useLocation } from 'react-router-dom'
+import { Eye, EyeOff } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { AmbientCricketBg } from '../components/3d/AmbientCricketBg'
-import { ErrorBanner } from '../components/UI'
+import { Button, ErrorBanner, PageFrame, Tabs, usePage } from '../components/UI'
 
 export function AuthPage() {
+  usePage('auth', 'Sign in')
+  const { state } = useLocation()
+  const { user, login, signup } = useAuth()
   const [mode, setMode] = useState('login')
-  const [username, setUsername] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [showPw, setShowPw] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
+  const [form, setForm] = useState({ username: '', email: '', password: '' })
+  const [show, setShow] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  if (user) return <Navigate to={state?.from || '/'} replace />
 
-  const { login, signup } = useAuth()
-  const navigate = useNavigate()
-  const location = useLocation()
-  const redirectTo = location.state?.from || '/'
-
-  const handleSubmit = async (e) => {
+  const joining = mode === 'signup'
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const submit = async (e) => {
     e.preventDefault()
     setError('')
-    setSubmitting(true)
+    setBusy(true)
     try {
-      if (mode === 'login') {
-        await login(email.trim(), password)
-      } else {
-        await signup(username.trim(), email.trim(), password)
-      }
-      navigate(redirectTo, { replace: true })
+      if (joining) await signup(form.username.trim(), form.email.trim(), form.password)
+      else await login(form.email.trim(), form.password)
     } catch (err) {
-      setError(err.message || 'Authentication failed')
-    } finally {
-      setSubmitting(false)
+      setError(err.message)
+      setBusy(false)
     }
   }
 
   return (
-    <div className="relative mx-auto flex min-h-[78vh] max-w-md flex-col justify-center py-8">
-      <AmbientCricketBg accent="#10b981" />
-
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35 }}
-        className="rounded-3xl border border-emerald-500/25 bg-[#0b1324]/85 p-7 sm:p-8 backdrop-blur-xl shadow-2xl"
-      >
-        <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-emerald-400 to-emerald-600 text-slate-950 shadow-lg shadow-emerald-500/25">
-            <Activity className="h-6 w-6 stroke-[2.5]" />
-          </div>
-          <h1 className="font-display text-2xl font-bold text-white">
-            {mode === 'login' ? 'Step Inside BOUNDARYVERSE' : 'Join BOUNDARYVERSE'}
-          </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            {mode === 'login'
-              ? 'Sign in to predict overs on 3D pods, chat live, and ask the AI orb.'
-              : 'Create your free account to compete on the 3D podium.'}
-          </p>
-        </div>
-
-        <div className="mb-6 grid grid-cols-2 rounded-xl border border-slate-800 bg-[#070d19] p-1">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login')
-              setError('')
-            }}
-            className={`rounded-lg py-2 text-xs font-bold transition ${
-              mode === 'login' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Login
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signup')
-              setError('')
-            }}
-            className={`rounded-lg py-2 text-xs font-bold transition ${
-              mode === 'signup' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            Sign Up
-          </button>
-        </div>
-
-        {error && (
-          <div className="mb-4">
-            <ErrorBanner message={error} />
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {mode === 'signup' && (
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-300">Username</label>
-              <div className="relative">
-                <User className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
-                <input
-                  type="text"
-                  required
-                  pattern="^\w{3,30}$"
-                  title="3-30 alphanumeric characters or underscores"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="cricket_fan99"
-                  className="w-full rounded-xl border border-slate-700/80 bg-[#070d19] py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500/60"
-                />
-              </div>
-            </div>
+    <PageFrame title={joining ? 'Join the crowd' : 'Welcome back'} lead="An account lets you predict overs, chat with fans and question the match.">
+      <section className="panel max-w-md overflow-hidden">
+        <Tabs label="Account" className="border-b border-line px-1" value={mode} onChange={(m) => (setMode(m), setError(''))} tabs={[['login', 'Sign in'], ['signup', 'Create account']]} />
+        <form onSubmit={submit} className="space-y-4 p-4">
+          {error && <ErrorBanner message={error} />}
+          {joining && (
+            <label className="block">
+              <span className="mb-1 block text-[15px] font-medium">Username</span>
+              <input className="field" required minLength={3} maxLength={30} pattern="\w{3,30}" title="3 to 30 letters, numbers or underscores" autoComplete="username" value={form.username} onChange={set('username')} />
+              <span className="mt-1 block text-sm text-muted">3 to 30 letters, numbers or underscores. Other fans will see it.</span>
+            </label>
           )}
-
+          <label className="block">
+            <span className="mb-1 block text-[15px] font-medium">Email</span>
+            <input className="field" type="email" required autoComplete="email" value={form.email} onChange={set('email')} />
+          </label>
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">Email</label>
+            <label htmlFor="pw" className="mb-1 block text-[15px] font-medium">Password</label>
             <div className="relative">
-              <Mail className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full rounded-xl border border-slate-700/80 bg-[#070d19] py-2.5 pl-10 pr-4 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500/60"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">Password</label>
-            <div className="relative">
-              <Lock className="absolute left-3.5 top-3 h-4 w-4 text-slate-500" />
-              <input
-                type={showPw ? 'text' : 'password'}
-                required
-                minLength={8}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 8 characters"
-                className="w-full rounded-xl border border-slate-700/80 bg-[#070d19] py-2.5 pl-10 pr-10 text-sm text-white placeholder-slate-500 outline-none focus:border-emerald-500/60"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPw((v) => !v)}
-                className="absolute right-3 top-2.5 text-slate-500 hover:text-slate-300"
-                aria-label="Toggle password visibility"
-              >
-                {showPw ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              <input id="pw" className="field pr-12" type={show ? 'text' : 'password'} required minLength={8} autoComplete={joining ? 'new-password' : 'current-password'} value={form.password} onChange={set('password')} />
+              <button type="button" aria-label={show ? 'Hide password' : 'Show password'} onClick={() => setShow((v) => !v)} className="absolute inset-y-0 right-0 grid w-11 place-items-center text-muted hover:text-ink">
+                {show ? <EyeOff className="size-5" /> : <Eye className="size-5" />}
               </button>
             </div>
+            {joining && <span className="mt-1 block text-sm text-muted">At least 8 characters.</span>}
           </div>
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-xl bg-emerald-500 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400 disabled:opacity-50"
-          >
-            {submitting
-              ? mode === 'login'
-                ? 'Signing in...'
-                : 'Creating account...'
-              : mode === 'login'
-              ? 'Sign In'
-              : 'Create Account'}
-          </button>
+          <Button type="submit" kind="gold" size="lg" className="w-full" disabled={busy}>
+            {busy ? (joining ? 'Creating account' : 'Signing in') : joining ? 'Create account' : 'Sign in'}
+          </Button>
         </form>
-      </motion.div>
-    </div>
+      </section>
+    </PageFrame>
   )
 }

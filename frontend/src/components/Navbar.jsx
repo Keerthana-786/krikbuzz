@@ -1,237 +1,190 @@
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { useState } from 'react'
-import {
-  Activity,
-  Award,
-  BarChart3,
-  Film,
-  Home,
-  LogIn,
-  LogOut,
-  Menu,
-  MessageSquare,
-  Sliders,
-  Sparkles,
-  Target,
-  User,
-  X,
-} from 'lucide-react'
+import { BarChart3, Film, Home, LogIn, LogOut, Menu, MessageSquare, SlidersHorizontal, Sparkles, Target, Trophy, Tv, UserRound, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { useGraphics } from '../context/GraphicsContext'
+import { QUALITY_OPTIONS, useGraphics } from '../context/GraphicsContext'
+import { useMatch } from '../context/MatchContext'
+import { Button, cx } from './UI'
 
-const NAV_ITEMS = [
-  { to: '/', label: 'Home', icon: Home, end: true },
-  { to: '/match/demo', label: '3D Stadium', icon: Activity, matchPrefix: '/match' },
-  { to: '/predictions', label: 'Predictions', icon: Target },
-  { to: '/leaderboard', label: 'Leaderboard', icon: Award },
+const LINKS = [
+  { to: '/', label: 'Home', icon: Home },
+  { to: '/match/demo', label: 'Live', icon: Tv, prefix: '/match' },
+  { to: '/predictions', label: 'Predict', icon: Target },
+  { to: '/chat', label: 'Lounge', icon: MessageSquare },
+  { to: '/leaderboard', label: 'Leaderboard', icon: Trophy },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
-  { to: '/cinema', label: 'Cinema', icon: Film },
-  { to: '/chat', label: 'Fan Chat', icon: MessageSquare },
   { to: '/ask', label: 'Ask AI', icon: Sparkles },
+  { to: '/cinema', label: 'Cinema', icon: Film },
 ]
+
+export function Logo({ size = 30 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden>
+      <ellipse cx="32" cy="32" rx="29" ry="23" stroke="#f4f1e8" strokeWidth="4" />
+      <path d="M6 43C18 26 39 17 59 22" stroke="#e0b04a" strokeWidth="4" strokeLinecap="round" strokeDasharray="6 5.4" />
+      <circle cx="32" cy="32" r="8" fill="#e0b04a" />
+    </svg>
+  )
+}
+
+function QualityPicker({ id }) {
+  const { quality, setQuality, config } = useGraphics()
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm font-semibold">
+        Graphics quality
+      </label>
+      <select id={id} value={quality} onChange={(e) => setQuality(e.target.value)} className="mt-1.5 min-h-11 w-full rounded-lg border border-line bg-raise px-3 text-[15px]">
+        {QUALITY_OPTIONS.map(([k, label]) => (
+          <option key={k} value={k} disabled={!config.webgl && k !== '2d' && k !== 'auto'}>
+            {label}
+            {k === 'auto' && config.use3D ? ` (now ${config.tier})` : ''}
+          </option>
+        ))}
+      </select>
+      <p className="mt-1.5 text-sm text-muted">
+        {config.webgl ? 'Auto lowers detail if your device slows down.' : 'This browser has no WebGL, so the ground is drawn in 2D.'}
+      </p>
+    </div>
+  )
+}
+
+/** Closes on Escape and on a press outside. */
+function useDismiss(open, close) {
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e) => e.key === 'Escape' && close()
+    const onDown = (e) => !ref.current?.contains(e.target) && close()
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onDown)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onDown)
+    }
+  }, [open, close])
+  return ref
+}
+
+function Ticker() {
+  const { detail } = useMatch()
+  const { pathname } = useLocation()
+  if (!detail || pathname.startsWith('/match') || pathname === '/') return null
+  const batting = detail.batting_team === detail.team_a ? detail.team_a_short : detail.team_b_short
+  return (
+    <Link to={`/match/${detail.slug}`} className="num flex items-baseline gap-1.5 rounded-lg px-2 py-1 text-lg font-semibold whitespace-nowrap hover:bg-raise lg:hidden xl:flex" aria-label="Open live match">
+      <span className="text-muted">{batting}</span>
+      {detail.score.runs}/{detail.score.wickets}
+      <span className="text-base text-muted">({detail.score.overs})</span>
+    </Link>
+  )
+}
 
 export function Navbar() {
   const { user, logout } = useAuth()
-  const { quality, setQuality, presets, config } = useGraphics()
   const navigate = useNavigate()
-  const location = useLocation()
-  const [open, setOpen] = useState(false)
+  const { pathname } = useLocation()
+  const [menu, setMenu] = useState('') // '' | 'settings' | 'more'
+  const close = () => setMenu('')
+  const settingsRef = useDismiss(menu === 'settings', close)
+  const moreRef = useDismiss(menu === 'more', close)
+  useEffect(close, [pathname])
 
-  const linkClass = (to, matchPrefix, isActive) => {
-    return matchPrefix ? location.pathname.startsWith(matchPrefix) : isActive
-  }
-
-  const handleLogout = () => {
+  const isActive = (l) => (l.prefix ? pathname.startsWith(l.prefix) : pathname === l.to)
+  const signOut = () => {
     logout()
-    setOpen(false)
+    close()
     navigate('/')
   }
+  const moreActive = LINKS.slice(4).some(isActive) || pathname === '/profile'
 
   return (
-    <header className="sticky top-0 z-50 border-b border-emerald-500/15 bg-[#060b16]/80 backdrop-blur-xl shadow-lg shadow-black/30">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
-        {/* Brand */}
-        <Link to="/" className="flex items-center gap-2.5 group">
-          <div className="relative flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 text-slate-950 shadow-lg shadow-emerald-500/25 transition group-hover:scale-105">
-            <Activity className="h-5 w-5 stroke-[2.5]" />
-            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#060b16] bg-emerald-300 animate-pulse-live" />
-          </div>
-          <div className="leading-tight">
-            <div className="font-display text-lg font-bold tracking-tight text-white">
-              BOUNDARY<span className="text-amber-400">VERSE</span>
-            </div>
-            <div className="text-[10px] font-medium uppercase tracking-widest text-slate-400">
-              Step Inside the Game
-            </div>
-          </div>
-        </Link>
-
-        {/* Desktop Nav */}
-        <nav className="hidden items-center gap-1 xl:flex" aria-label="Main navigation">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, end, matchPrefix }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              className={({ isActive }) =>
-                `flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-all ${
-                  linkClass(to, matchPrefix, isActive)
-                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-inner shadow-emerald-500/10'
-                    : 'text-slate-300 border border-transparent hover:bg-slate-800/70 hover:text-white'
-                }`
-              }
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-
-        {/* Right Actions: Quality Selector + Auth */}
-        <div className="hidden items-center gap-2 xl:flex">
-          <div
-            className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-slate-900/80 px-2.5 py-1.5 text-xs"
-            title="3D Graphics Quality (supports Low/Med/High/Ultra or 2D Fallback)"
-          >
-            <Sliders className="h-3.5 w-3.5 text-emerald-400" />
-            <select
-              aria-label="Graphics quality"
-              value={quality}
-              onChange={(e) => setQuality(e.target.value)}
-              className="bg-transparent text-xs font-semibold text-slate-200 outline-none cursor-pointer"
-            >
-              {Object.entries(presets).map(([k, p]) => (
-                <option key={k} value={k} disabled={!config.webglSupported && k !== '2d'} className="bg-slate-900 text-slate-100">
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {user ? (
-            <>
-              <Link
-                to="/profile"
-                className="flex items-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900/70 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-emerald-500/40 hover:text-white"
-              >
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-300">
-                  {user.username?.[0]?.toUpperCase() || 'U'}
-                </span>
-                <span>{user.username}</span>
-                {user.role === 'admin' && (
-                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-300">
-                    Admin
-                  </span>
-                )}
-              </Link>
-              <button
-                onClick={handleLogout}
-                className="flex items-center gap-1.5 rounded-xl border border-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:border-rose-500/40 hover:text-rose-300"
-                title="Sign out"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
-            </>
-          ) : (
-            <Link
-              to="/auth"
-              className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
-            >
-              <LogIn className="h-3.5 w-3.5" />
-              Sign In
-            </Link>
-          )}
-        </div>
-
-        {/* Mobile menu button */}
-        <button
-          onClick={() => setOpen((v) => !v)}
-          className="rounded-xl border border-slate-800 p-2 text-slate-300 hover:bg-slate-800 xl:hidden"
-          aria-label="Toggle menu"
-        >
-          {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-        </button>
-      </div>
-
-      {/* Mobile Drawer */}
-      {open && (
-        <div className="border-t border-slate-800/80 bg-[#080f1e]/95 px-4 pb-4 pt-2 xl:hidden animate-slide-in">
-          <div className="space-y-1">
-            {NAV_ITEMS.map(({ to, label, icon: Icon, end, matchPrefix }) => (
+    <>
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[60] focus:rounded-lg focus:bg-gold focus:px-4 focus:py-2 focus:text-gold-deep">
+        Skip to content
+      </a>
+      <header className="fixed inset-x-0 top-0 z-40 h-[var(--nav)] border-b border-line bg-night/80 backdrop-blur-md">
+        <div className="flex h-full items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
+          <Link to="/" className="flex items-center gap-2.5" aria-label="BOUNDARYVERSE home">
+            <Logo />
+            <span className="font-display text-xl font-bold tracking-wide">BOUNDARYVERSE</span>
+          </Link>
+          <nav aria-label="Main" className="hidden h-full items-stretch gap-1 lg:flex">
+            {LINKS.map((l) => (
               <NavLink
-                key={to}
-                to={to}
-                end={end}
-                onClick={() => setOpen(false)}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium ${
-                    linkClass(to, matchPrefix, isActive)
-                      ? 'bg-emerald-500/15 text-emerald-300'
-                      : 'text-slate-300 hover:bg-slate-800/70'
-                  }`
-                }
+                key={l.to}
+                to={l.to}
+                aria-current={isActive(l) ? 'page' : undefined}
+                className={cx(
+                  'flex items-center border-b-2 px-2 text-[15px] whitespace-nowrap font-medium transition-colors xl:px-3.5',
+                  isActive(l) ? 'border-gold text-ink' : 'border-transparent text-muted hover:text-ink'
+                )}
               >
-                <Icon className="h-4 w-4" />
-                {label}
+                {l.label}
               </NavLink>
             ))}
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3 text-xs">
-            <span className="flex items-center gap-1.5 text-slate-400">
-              <Sliders className="h-3.5 w-3.5 text-emerald-400" />
-              3D Quality
-            </span>
-            <select
-              aria-label="Mobile graphics quality"
-              value={quality}
-              onChange={(e) => setQuality(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-200"
-            >
-              {Object.entries(presets).map(([k, p]) => (
-                <option key={k} value={k} disabled={!config.webglSupported && k !== '2d'}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="mt-3 border-t border-slate-800 pt-3">
+          </nav>
+          <div className="flex items-center gap-1.5">
+            <Ticker />
+            <div ref={settingsRef} className="relative">
+              <Button kind="bare" size="sm" className="!px-2.5" aria-label="Display settings" aria-expanded={menu === 'settings'} onClick={() => setMenu(menu === 'settings' ? '' : 'settings')}>
+                <SlidersHorizontal className="size-5" />
+              </Button>
+              {menu === 'settings' && (
+                <div className="panel absolute top-12 right-0 w-72 !bg-panel p-4 shadow-2xl">
+                  <QualityPicker id="quality" />
+                </div>
+              )}
+            </div>
             {user ? (
-              <div className="flex items-center justify-between gap-2">
-                <Link
-                  to="/profile"
-                  onClick={() => setOpen(false)}
-                  className="flex items-center gap-2 text-sm font-medium text-slate-200"
-                >
-                  <User className="h-4 w-4 text-emerald-400" />
-                  {user.username}
-                  {user.role === 'admin' && (
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300">
-                      Admin
-                    </span>
-                  )}
-                </Link>
-                <button
-                  onClick={handleLogout}
-                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/10"
-                >
-                  Sign Out
-                </button>
+              <div className="hidden items-center gap-1 lg:flex">
+                <Button as={Link} to="/profile" size="sm" aria-label={`Profile (${user.username})`}>
+                  <UserRound className="size-4" aria-hidden /> <span className="hidden max-w-36 truncate xl:inline">{user.username}</span>
+                </Button>
+                <Button kind="bare" size="sm" className="!px-2.5" onClick={signOut} aria-label="Sign out">
+                  <LogOut className="size-4" />
+                </Button>
               </div>
             ) : (
-              <Link
-                to="/auth"
-                onClick={() => setOpen(false)}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950"
-              >
-                <LogIn className="h-4 w-4" />
-                Sign In / Create Account
-              </Link>
+              <Button as={Link} to="/auth" kind="gold" size="sm" className="!hidden sm:!inline-flex">
+                Sign in
+              </Button>
             )}
           </div>
         </div>
+      </header>
+
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-night/92 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">
+        <div className="grid h-14 grid-cols-5">
+          {LINKS.slice(0, 4).map((l) => (
+            <Link key={l.to} to={l.to} aria-current={isActive(l) ? 'page' : undefined} className={cx('flex flex-col items-center justify-center gap-0.5 text-xs font-medium', isActive(l) ? 'text-gold' : 'text-muted')}>
+              <l.icon className="size-5" aria-hidden />
+              {l.label}
+            </Link>
+          ))}
+          <button type="button" aria-expanded={menu === 'more'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'more' ? '' : 'more')} className={cx('flex flex-col items-center justify-center gap-0.5 text-xs font-medium', moreActive ? 'text-gold' : 'text-muted')}>
+            {menu === 'more' ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
+            More
+          </button>
+        </div>
+      </nav>
+
+      {menu === 'more' && (
+        <div ref={moreRef} className="panel fixed inset-x-3 bottom-[calc(var(--tabs)+.5rem)] z-40 !bg-panel p-2 shadow-2xl lg:hidden">
+          {[...LINKS.slice(4), user ? { to: '/profile', label: `Profile (${user.username})`, icon: UserRound } : { to: '/auth', label: 'Sign in', icon: LogIn }].map((l) => (
+            <Link key={l.to} to={l.to} className={cx('flex min-h-12 items-center gap-3 rounded-lg px-3 text-base font-medium', isActive(l) ? 'text-gold' : 'text-ink')}>
+              <l.icon className="size-5" aria-hidden />
+              {l.label}
+            </Link>
+          ))}
+          {user && (
+            <button type="button" onClick={signOut} className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-base font-medium">
+              <LogOut className="size-5" aria-hidden />
+              Sign out
+            </button>
+          )}
+        </div>
       )}
-    </header>
+    </>
   )
 }

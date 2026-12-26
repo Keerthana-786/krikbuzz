@@ -1,16 +1,26 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BOUNDARYVERSE — Step Inside the Game</title>
-    <meta name="description" content="BOUNDARYVERSE: Step Inside the Game. Immersive 3D AI-powered cricket stadium, live WebSocket ball tracking, 3D over predictions, Cricket Cinema, and grounded Gemini match analytics." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>BOUNDARYVERSE | Step Inside the Game</title>
+    <meta name="description" content="BOUNDARYVERSE is a full-screen 3D cricket stadium. Watch every ball of a simulated T20 live from six cameras, predict overs, chat with fans and ask the match AI." />
+    <meta name="theme-color" content="#0a0f0d" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="BOUNDARYVERSE" />
+    <meta property="og:title" content="BOUNDARYVERSE" />
+    <meta property="og:description" content="Step Inside the Game. A full-screen 3D cricket stadium with live ball-by-ball play." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <style>
+      html { background: #0a0f0d; }
+      #splash { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; color: #f4f1e8; font: 600 28px/1 "Barlow Condensed", "Arial Narrow", sans-serif; letter-spacing: .04em; }
+      #splash small { font-size: 16px; font-weight: 500; color: #abb4ab; letter-spacing: 0; }
+    </style>
   </head>
-  <body class="bg-[#080b10] text-slate-100 antialiased selection:bg-amber-500/30 selection:text-amber-100">
-    <div id="root"></div>
+  <body>
+    <div id="root"><div id="splash">BOUNDARYVERSE<small>Step Inside the Game.</small></div></div>
+    <noscript>BOUNDARYVERSE needs JavaScript to run its live scoreboard and stadium.</noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

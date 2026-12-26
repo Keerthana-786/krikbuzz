@@ -13,7 +13,14 @@ export function buildWsUrl(matchId, since = 0) {
   return `${proto}//${window.location.host}/ws?matchId=${matchId}&since=${since}`
 }
 
-const TOKEN_KEY = 'krikbuzz_token'
+const TOKEN_KEY = 'boundaryverse_token'
+
+// Carry over sessions from before the rename
+const legacy = localStorage.getItem('krikbuzz_token')
+if (legacy) {
+  if (!localStorage.getItem(TOKEN_KEY)) localStorage.setItem(TOKEN_KEY, legacy)
+  localStorage.removeItem('krikbuzz_token')
+}
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY)
@@ -38,24 +45,29 @@ export async function apiFetch(path, { method = 'GET', body, token, auth = true 
   if (activeToken) {
     headers.Authorization = `Bearer ${activeToken}`
   }
-  const res = await fetch(`${API_BASE}${path}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  let res
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    })
+  } catch {
+    throw new ApiError('Cannot reach the match server. Check your connection and try again.', 0)
+  }
   let data = null
   const text = await res.text()
   if (text) {
     try {
       data = JSON.parse(text)
     } catch {
-      data = { detail: text }
+      data = null // an HTML error page from a proxy is not a useful message
     }
   }
   if (!res.ok) {
     const msg =
       (Array.isArray(data?.detail) ? data.detail.map((d) => d.msg).join(', ') : data?.detail) ||
-      `Request failed (${res.status})`
+      (res.status >= 500 ? 'The match server is not responding right now.' : `Request failed (${res.status})`)
     throw new ApiError(msg, res.status, data)
   }
   return data
@@ -68,12 +80,13 @@ export const api = {
   me: () => apiFetch('/api/auth/me'),
   matches: () => apiFetch('/api/matches', { auth: false }),
   match: (id) => apiFetch(`/api/matches/${id}`, { auth: false }),
-  videos: (category = 'featured', limit = 8) =>
+  videos: (category = 'featured', limit = 12) =>
     apiFetch(`/api/videos?category=${encodeURIComponent(category)}&limit=${limit}`, { auth: false }),
   balls: (id, since = 0) => apiFetch(`/api/matches/${id}/balls?since=${since}`, { auth: false }),
   myPredictions: (id) => apiFetch(`/api/matches/${id}/predictions`),
   predict: (id, payload) => apiFetch(`/api/matches/${id}/predictions`, { method: 'POST', body: payload }),
   leaderboard: (id) => apiFetch(`/api/matches/${id}/leaderboard`, { auth: false }),
+  overallLeaderboard: () => apiFetch('/api/leaderboard', { auth: false }),
   chatHistory: (id) => apiFetch(`/api/matches/${id}/chat`, { auth: false }),
   sendChat: (id, text) => apiFetch(`/api/matches/${id}/chat`, { method: 'POST', body: { text } }),
   ask: (id, question) => apiFetch(`/api/matches/${id}/ask`, { method: 'POST', body: { question } }),

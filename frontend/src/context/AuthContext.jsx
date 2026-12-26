@@ -21,10 +21,13 @@ export function AuthProvider({ children }) {
       setUser(profile)
       setTok(t)
       return profile
-    } catch {
-      setToken(null)
-      setUser(null)
-      setTok(null)
+    } catch (e) {
+      // Only a rejected token signs the user out; a network blip must not.
+      if (e.status === 401) {
+        setToken(null)
+        setUser(null)
+        setTok(null)
+      }
       return null
     } finally {
       setLoading(false)

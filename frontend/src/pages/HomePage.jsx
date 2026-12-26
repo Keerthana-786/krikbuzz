@@ -1,401 +1,214 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { motion } from 'framer-motion'
-import {
-  Activity,
-  ArrowRight,
-  BarChart3,
-  Calendar,
-  Camera,
-  Film,
-  MapPin,
-  MessageSquare,
-  ShieldCheck,
-  Sparkles,
-  Target,
-  Trophy,
-  Zap,
-} from 'lucide-react'
+import { ArrowDown, ArrowRight } from 'lucide-react'
 import { api, formatDateTime } from '../lib/api'
-import { ErrorBanner, LoadingState, StatusBadge, TeamBadge } from '../components/UI'
-import { SceneShell, Default2DFallback } from '../components/3d/SceneShell'
-import { StadiumScene } from '../components/3d/StadiumScene'
+import { useMatch } from '../context/MatchContext'
+import { BallPill, Button, ErrorBanner, Footer, StatusBadge, TeamBadge, cx, usePage } from '../components/UI'
+import { chaseLine, teamShort } from '../components/Scoreboard'
+import { world } from '../world/worldStore'
 
-function MatchCard3D({ match }) {
-  const inn1 = match.innings_scores?.[0]
-  const inn2 = match.innings_scores?.[1]
+/** Tell the camera how far down the page we are; it flies through the ground to match. */
+function useScrollFlight() {
+  useEffect(() => {
+    const onScroll = () => {
+      const max = document.documentElement.scrollHeight - window.innerHeight
+      world.set({ scroll: max > 0 ? Math.min(1, window.scrollY / max) : 0 })
+    }
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [])
+}
+
+function HeroScore() {
+  const { detail: d, error, reload } = useMatch()
+  if (error && !d) return <ErrorBanner message={error} onRetry={reload} />
+  if (!d) return <div className="panel h-[7.5rem] w-full max-w-md" aria-hidden />
   return (
-    <motion.div whileHover={{ y: -5, scale: 1.01 }} transition={{ duration: 0.2 }}>
-      <Link
-        to={`/match/${match.id}`}
-        className="group flex h-full flex-col justify-between rounded-2xl border border-slate-700/70 bg-[#0b1324]/85 p-5 backdrop-blur-xl transition hover:border-emerald-500/50 hover:bg-[#101c34]/95 hover:shadow-2xl hover:shadow-emerald-950/40"
-      >
-        <div>
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <StatusBadge status={match.status} />
-            <span className="rounded-md bg-slate-800/80 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-300">
-              {match.format}
-            </span>
-          </div>
-
-          <h3 className="text-xs font-medium text-slate-400">{match.title}</h3>
-
-          <div className="mt-4 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <TeamBadge short={match.team_a_short} size="sm" />
-                <span className="truncate font-semibold text-white">{match.team_a}</span>
-              </div>
-              <span className="font-mono text-sm font-bold tabular-nums text-white">
-                {inn1?.batting_team === match.team_a
-                  ? `${inn1.score.runs}/${inn1.score.wickets}`
-                  : inn2?.batting_team === match.team_a
-                  ? `${inn2.score.runs}/${inn2.score.wickets}`
-                  : '—'}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <TeamBadge short={match.team_b_short} size="sm" />
-                <span className="truncate font-semibold text-white">{match.team_b}</span>
-              </div>
-              <span className="font-mono text-sm font-bold tabular-nums text-white">
-                {inn1?.batting_team === match.team_b
-                  ? `${inn1.score.runs}/${inn1.score.wickets}`
-                  : inn2?.batting_team === match.team_b
-                  ? `${inn2.score.runs}/${inn2.score.wickets}`
-                  : '—'}
-              </span>
-            </div>
-          </div>
+    <Link to={`/match/${d.slug}`} className="panel block w-full max-w-md overflow-hidden transition-colors hover:border-ink/40">
+      <div className="flex items-center gap-3 px-4 py-3">
+        <TeamBadge short={teamShort(d, d.batting_team)} size="lg" />
+        <div className="min-w-0 flex-1">
+          <StatusBadge status={d.status} />
+          <p className="truncate font-medium">{d.team_a_short} v {d.team_b_short}, {d.format}</p>
         </div>
-
-        <div className="mt-4 border-t border-slate-800/80 pt-3">
-          {match.result_text ? (
-            <p className="text-xs font-semibold text-emerald-400">{match.result_text}</p>
-          ) : match.status === 'live' ? (
-            <p className="flex items-center justify-between text-xs text-slate-300">
-              <span>
-                Overs: <strong className="font-mono text-white">{match.score.overs}</strong>
-              </span>
-              <span>
-                CRR: <strong className="font-mono text-emerald-400">{match.score.run_rate.toFixed(2)}</strong>
-              </span>
-            </p>
-          ) : (
-            <p className="flex items-center gap-1.5 text-xs text-slate-400">
-              <Calendar className="h-3.5 w-3.5 text-slate-500" />
-              {formatDateTime(match.scheduled_at)}
-            </p>
-          )}
-          <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500">
-            <span className="flex items-center gap-1 truncate pr-2">
-              <MapPin className="h-3 w-3 shrink-0" />
-              <span className="truncate">{match.venue}</span>
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-emerald-400 group-hover:translate-x-0.5 transition">
-              Enter 3D <ArrowRight className="h-3 w-3" />
-            </span>
-          </div>
-        </div>
-      </Link>
-    </motion.div>
+        <p className="num text-right text-4xl leading-none font-bold">
+          {d.score.runs}/{d.score.wickets}
+          <span className="block text-lg font-medium text-muted">{d.score.overs} overs</span>
+        </p>
+      </div>
+      <p className="bg-gold px-4 py-1.5 text-[15px] font-semibold text-gold-deep">{chaseLine(d)}</p>
+    </Link>
   )
 }
 
-export function HomePage() {
-  const [matches, setMatches] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [exploreMode, setExploreMode] = useState(false)
-
-  const load = async () => {
-    setError('')
-    try {
-      const data = await api.matches()
-      setMatches(data)
-    } catch (e) {
-      setError(e.message || 'Failed to load matches')
-    } finally {
-      setLoading(false)
-    }
+function Fixture({ m }) {
+  const score = (short) => {
+    const i = m.innings_scores.find((x) => x.batting_team_short === short)
+    return i && (i.score.legal_balls || i.score.runs) ? `${i.score.runs}/${i.score.wickets}` : ''
   }
+  return (
+    <Link to={`/match/${m.slug}`} className="block border-b border-line/70 px-4 py-3 transition-colors last:border-0 hover:bg-raise/70">
+      <div className="flex items-center justify-between gap-3 text-sm text-muted">
+        <StatusBadge status={m.status} />
+        <span className="truncate">{m.format}, {m.venue}</span>
+      </div>
+      {[[m.team_a, m.team_a_short], [m.team_b, m.team_b_short]].map(([name, short]) => (
+        <div key={short} className="mt-1.5 flex items-center gap-2.5">
+          <TeamBadge short={short} size="sm" />
+          <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+          <span className="num text-xl font-semibold">{score(short)}</span>
+        </div>
+      ))}
+      <p className="mt-1.5 text-[15px] text-muted">{m.status === 'upcoming' ? `Scheduled for ${formatDateTime(m.scheduled_at)}` : chaseLine(m)}</p>
+    </Link>
+  )
+}
 
+function Chapter({ title, children, right = false, action }) {
+  return (
+    <section className={cx('flex min-h-[92svh] items-center py-10', right && 'lg:justify-end')}>
+      <div className="w-full max-w-xl">
+        <div className="mb-3 flex items-end justify-between gap-4 [text-shadow:0_1px_14px_rgb(0_0_0/.85)]">
+          <h2 className="text-4xl leading-none font-bold sm:text-5xl">{title}</h2>
+          {action}
+        </div>
+        {children}
+      </div>
+    </section>
+  )
+}
+
+const best = (list, score) => [...list].sort((a, b) => score(b) - score(a))
+
+export function HomePage() {
+  usePage('home')
+  useScrollFlight()
+  const { matches, detail, balls } = useMatch()
+  const [result, setResult] = useState(null) // latest finished match, for players and highlights
+  const [videos, setVideos] = useState(null)
+  const next = useRef(null)
+
+  const finished = useMemo(() => matches.filter((m) => m.status === 'completed').sort((a, b) => b.scheduled_at.localeCompare(a.scheduled_at))[0], [matches])
   useEffect(() => {
-    load()
-    const timer = setInterval(load, 8000)
-    return () => clearInterval(timer)
+    if (!finished) return
+    let on = true
+    Promise.all([api.match(finished.id), api.balls(finished.id)])
+      .then(([d, b]) => on && setResult({ detail: d, balls: b }))
+      .catch(() => {})
+    return () => (on = false)
+  }, [finished?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let on = true
+    api.videos('featured', 3).then((v) => on && setVideos(v)).catch(() => on && setVideos({ videos: [], official_channels: [] }))
+    return () => (on = false)
   }, [])
 
-  if (loading) return <LoadingState label="Entering BOUNDARYVERSE 3D Stadium..." />
-
-  const liveMatches = matches.filter((m) => m.status === 'live')
-  const upcomingMatches = matches.filter((m) => m.status === 'upcoming')
-  const completedMatches = matches.filter((m) => m.status === 'completed')
-  const featured = liveMatches[0] || matches[0]
+  // Prefer the match being played; fall back to the last result until enough has happened
+  const key = (list) => list.filter((b) => b.wicket || b.bat_runs >= 4)
+  const live = key(balls).length >= 4 && detail
+  const source = live ? { detail, balls } : result || { detail, balls }
+  const highlights = key(source.balls || []).slice(-5).reverse()
+  const players = useMemo(() => {
+    const inns = source.detail?.innings || []
+    const bat = best(inns.flatMap((i) => i.batting.map((p) => ({ ...p, team: i.batting_team_short }))), (p) => p.runs * 1000 - p.balls)
+    const bowl = best(inns.flatMap((i) => i.bowling.map((p) => ({ ...p, team: i.bowling_team_short }))), (p) => p.wickets * 1000 - p.runs)
+    return [
+      ...bat.filter((p) => p.runs > 0).slice(0, 2).map((p) => ({ key: `b${p.player_id}`, name: p.name, team: p.team, figure: `${p.runs}${p.out ? '' : '*'}`, detail: `off ${p.balls} balls, ${p.fours} fours, ${p.sixes} sixes` })),
+      ...bowl.filter((p) => p.wickets > 0).slice(0, 2).map((p) => ({ key: `w${p.player_id}`, name: p.name, team: p.team, figure: `${p.wickets}/${p.runs}`, detail: `in ${p.overs} overs, economy ${p.economy.toFixed(2)}` })),
+    ]
+  }, [source.detail])
+  const from = source.detail && `${source.detail.team_a_short} v ${source.detail.team_b_short}${live ? ', live now' : ''}`
 
   return (
-    <div className="space-y-10 pb-12">
-      {error && <ErrorBanner message={error} onRetry={load} />}
-
-      {/* Full-Screen Immersive 3D Stadium Hero */}
-      <section className="relative min-h-[540px] lg:min-h-[600px] overflow-hidden rounded-3xl border border-emerald-500/25 bg-[#050a14] shadow-2xl">
-        {/* Live 3D Stadium Canvas */}
-        <div className="absolute inset-0">
-          <SceneShell
-            camera={{ position: [0, 26, 46], fov: 46 }}
-            fallback={<Default2DFallback title="Krikbuzz 3D Stadium" subtitle="2D Fallback Mode Active" />}
-          >
-            <StadiumScene
-              match={featured}
-              latestBall={null}
-              ballTriggerKey={0}
-              cameraMode={exploreMode ? 'aerial' : 'broadcast'}
-              autoOrbit={!exploreMode}
-              showHudScoreboard
-            />
-          </SceneShell>
+    <div className="stage relative z-10 px-4 pb-[calc(var(--tabs)+1.5rem)] sm:px-6 lg:px-12">
+      <section className="flex min-h-svh flex-col justify-end gap-5 pt-[var(--nav)] pb-20 lg:justify-center lg:pb-10">
+        <div className="[text-shadow:0_2px_22px_rgb(0_0_0/.75)]">
+          <h1 className="text-[min(14.5vw,30svh,9.5rem)] leading-[.86] font-bold tracking-[-.01em]">BOUNDARYVERSE</h1>
+          <p className="mt-3 font-display text-3xl font-medium sm:text-4xl">Step Inside the Game.</p>
         </div>
-
-        {/* Gradient vignette so HUD stays crisp & readable */}
-        <div
-          className={`pointer-events-none absolute inset-0 transition-opacity duration-300 ${
-            exploreMode
-              ? 'bg-gradient-to-t from-[#050a14]/70 via-transparent to-transparent'
-              : 'bg-gradient-to-r from-[#050a14]/92 via-[#050a14]/65 to-[#050a14]/30'
-          }`}
-        />
-
-        {/* Camera Explore Toggle */}
-        <div className="absolute right-4 top-4 z-20 flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setExploreMode((v) => !v)}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold backdrop-blur-xl transition ${
-              exploreMode
-                ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30'
-                : 'border-slate-700/80 bg-[#070d1b]/80 text-slate-200 hover:border-emerald-400/50'
-            }`}
-          >
-            <Camera className="h-3.5 w-3.5" />
-            {exploreMode ? 'Show Match Overlay' : 'Explore 3D Stadium'}
-          </button>
+        <HeroScore />
+        <div className="flex flex-wrap gap-3">
+          <Button as={Link} to="/match/demo" kind="gold" size="lg">
+            Enter stadium <ArrowRight className="size-5" aria-hidden />
+          </Button>
+          <Button size="lg" onClick={() => next.current?.scrollIntoView({ behavior: 'smooth' })}>
+            Tour the ground <ArrowDown className="size-5" aria-hidden />
+          </Button>
         </div>
+      </section>
 
-        {/* Floating 3D Match Overlay */}
-        {featured && !exploreMode && (
-          <div className="relative z-10 grid gap-8 p-6 sm:p-8 lg:grid-cols-12 lg:items-center lg:p-10">
-            <div className="lg:col-span-7 space-y-4">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <StatusBadge status={featured.status} />
-                <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-                  BOUNDARYVERSE · Step Inside the Game
-                </span>
-                <span className="text-xs text-slate-300">{featured.format}</span>
-              </div>
+      <div ref={next}>
+        <Chapter title="Matches">
+          <div className="panel overflow-hidden">
+            {[...matches].sort((a, b) => ['live', 'upcoming', 'completed'].indexOf(a.status) - ['live', 'upcoming', 'completed'].indexOf(b.status)).slice(0, 5).map((m) => <Fixture key={m.id} m={m} />)}
+          </div>
+        </Chapter>
+      </div>
 
+      <Chapter title="Big moments" right action={from && <span className="rounded-md bg-night/80 px-2.5 py-1 text-sm">{from}</span>}>
+        <ol className="panel overflow-hidden">
+          {highlights.map((b) => (
+            <li key={b.seq} className="flex items-start gap-3 border-b border-line/70 px-4 py-3 last:border-0">
+              <BallPill label={b.label} />
               <div>
-                <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl lg:text-5xl">
-                  {featured.team_a} <span className="text-slate-400 font-normal">vs</span> {featured.team_b}
-                </h1>
-                <p className="mt-2 flex items-center gap-1.5 text-sm text-slate-300">
-                  <MapPin className="h-4 w-4 text-emerald-400" />
-                  {featured.venue}
-                </p>
+                <p className="leading-snug">{b.ai_commentary || b.commentary}</p>
+                <p className="mt-0.5 text-sm text-muted">Innings {b.innings_number}, over {b.over}</p>
               </div>
-
-              <p className="max-w-xl text-sm leading-relaxed text-slate-200/90">
-                Drag to orbit the 3D floodlit stadium, watch real WebSocket deliveries animate live on
-                the pitch, predict overs on floating 3D pods, and query grounded Gemini AI analytics.
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3 pt-2">
-                <Link
-                  to={`/match/${featured.slug || featured.id}`}
-                  className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-300"
-                >
-                  <Activity className="h-4 w-4" />
-                  Enter Stadium
-                </Link>
-                <Link
-                  to="/predictions"
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600/80 bg-[#080f1e]/80 px-4 py-3 text-sm font-semibold text-white backdrop-blur transition hover:border-emerald-500/60"
-                >
-                  <Target className="h-4 w-4 text-emerald-400" />
-                  3D Predictions
-                </Link>
-                <Link
-                  to="/ask"
-                  className="inline-flex items-center gap-2 rounded-xl border border-slate-600/80 bg-[#080f1e]/80 px-4 py-3 text-sm font-semibold text-white backdrop-blur transition hover:border-emerald-500/60"
-                >
-                  <Sparkles className="h-4 w-4 text-emerald-400" />
-                  Ask AI Orb
-                </Link>
-              </div>
-            </div>
-
-            {/* Floating Broadcast HUD Card */}
-            <div className="lg:col-span-5">
-              <div className="rounded-2xl border border-emerald-500/25 bg-[#070d19]/85 p-5 backdrop-blur-xl shadow-2xl">
-                <div className="mb-4 flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-semibold uppercase tracking-wider text-emerald-400">
-                    {featured.status === 'live' ? `Innings ${featured.current_innings}` : featured.title}
-                  </span>
-                  <span className="font-mono">
-                    {featured.score.overs} / {featured.overs_limit}.0 ov
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <TeamBadge short={featured.team_a_short} size="lg" />
-                    <div>
-                      <div className="font-display text-lg font-bold text-white">{featured.team_a_short}</div>
-                      <div className="text-xs text-slate-400">vs {featured.team_b_short}</div>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <div className="font-display text-4xl font-bold tabular-nums text-white">
-                      {featured.score.runs}/{featured.score.wickets}
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs text-emerald-400">
-                      CRR {featured.score.run_rate.toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-
-                {featured.score.target && (
-                  <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    Target <strong>{featured.score.target}</strong> · Need{' '}
-                    <strong>{featured.score.required_runs}</strong> runs from{' '}
-                    <strong>{featured.score.balls_remaining}</strong> balls
-                  </div>
-                )}
-
-                <div className="mt-4 grid grid-cols-3 gap-2 border-t border-slate-800 pt-4 text-center">
-                  <div>
-                    <div className="font-mono text-base font-bold text-white">{featured.score.fours}</div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-500">Fours</div>
-                  </div>
-                  <div>
-                    <div className="font-mono text-base font-bold text-emerald-400">{featured.score.sixes}</div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-500">Sixes</div>
-                  </div>
-                  <div>
-                    <div className="font-mono text-base font-bold text-slate-200">{featured.score.extras}</div>
-                    <div className="text-[10px] uppercase tracking-wider text-slate-500">Extras</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Live Matches */}
-      {liveMatches.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center gap-2">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-pulse-live" />
-            <h2 className="font-display text-xl font-bold text-white">Live Matches</h2>
-          </div>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {liveMatches.map((m) => (
-              <MatchCard3D key={m.id} match={m} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Upcoming Matches */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl font-bold text-white">Upcoming Matches</h2>
-          <span className="text-xs text-slate-400">{upcomingMatches.length} fixtures</span>
-        </div>
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {upcomingMatches.map((m) => (
-            <MatchCard3D key={m.id} match={m} />
+            </li>
           ))}
-        </div>
-      </section>
+          {!highlights.length && <li className="px-4 py-6 text-muted">Fours, sixes and wickets will appear here.</li>}
+        </ol>
+      </Chapter>
 
-      {/* Recent Results */}
-      {completedMatches.length > 0 && (
-        <section className="space-y-4">
-          <div className="flex items-center gap-2">
-            <Trophy className="h-5 w-5 text-amber-400" />
-            <h2 className="font-display text-xl font-bold text-white">Recent Results</h2>
-          </div>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {completedMatches.map((m) => (
-              <MatchCard3D key={m.id} match={m} />
-            ))}
-          </div>
-        </section>
-      )}
+      <Chapter title="Featured players" action={from && <span className="rounded-md bg-night/80 px-2.5 py-1 text-sm">{from}</span>}>
+        <ul className="panel overflow-hidden">
+          {players.map((p) => (
+            <li key={p.key} className="flex items-center gap-3 border-b border-line/70 px-4 py-3 last:border-0">
+              <TeamBadge short={p.team} />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-lg font-semibold">{p.name}</p>
+                <p className="text-[15px] text-muted">{p.detail}</p>
+              </div>
+              <span className="num text-4xl font-bold">{p.figure}</span>
+            </li>
+          ))}
+          {!players.length && <li className="px-4 py-6 text-muted">Top performers appear once a match is under way.</li>}
+        </ul>
+      </Chapter>
 
-      {/* Cricket Cinema & Platform Highlights */}
-      <section className="rounded-3xl border border-amber-500/20 bg-gradient-to-r from-[#0e1522] via-[#0b121c] to-[#12160f] p-6 sm:p-7">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-400">
-              <Film className="h-4 w-4" />
-              Cricket Cinema
+      <section className="flex min-h-[96svh] flex-col justify-end pt-[38svh] pb-4">
+        <div className="mx-auto w-full max-w-5xl">
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-3 [text-shadow:0_1px_14px_rgb(0_0_0/.85)]">
+            <h2 className="text-4xl leading-none font-bold sm:text-5xl">Cricket Cinema</h2>
+            <Button as={Link} to="/cinema">Open the cinema</Button>
+          </div>
+          {videos?.videos.length > 0 ? (
+            <div className="grid gap-3 sm:grid-cols-3">
+              {videos.videos.map((v) => (
+                <Link key={v.id} to={`/cinema?v=${v.id}`} className="panel overflow-hidden hover:border-ink/40">
+                  <img src={v.thumbnail} alt="" loading="lazy" className="aspect-video w-full object-cover" />
+                  <span className="line-clamp-2 p-3 pb-0 text-[15px] leading-snug font-medium">{v.title}</span>
+                  <span className="block px-3 pt-1 pb-3 text-sm text-muted">{v.channel}</span>
+                </Link>
+              ))}
             </div>
-            <h2 className="font-display text-xl font-bold text-white">
-              Official Highlights, Analysis &amp; Masterclasses
-            </h2>
-            <p className="max-w-2xl text-xs text-slate-400">
-              Watch privacy-enhanced YouTube cricket highlights, batting &amp; bowling tutorials, and official ICC/IPL channels.
-            </p>
-          </div>
-          <Link
-            to="/cinema"
-            className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300"
-          >
-            <Film className="h-4 w-4" />
-            Open Cricket Cinema
-          </Link>
-        </div>
-      </section>
-
-      {/* 3D Platform Feature Strip */}
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          {
-            icon: Zap,
-            title: '3D Stadium & Ball Physics',
-            desc: '6 broadcast camera angles, 11 fielders, and live WebSocket ball trajectories.',
-          },
-          {
-            icon: Target,
-            title: '3D Prediction Pods',
-            desc: 'Lock 0–5, 6–10, or 11+ runs before each over; earn +10 exact / +3 adjacent.',
-          },
-          {
-            icon: BarChart3,
-            title: '3D Match Analytics',
-            desc: 'Rotatable 3D over-by-over run bars, wicket markers, and player scorecards.',
-          },
-          {
-            icon: ShieldCheck,
-            title: 'Gemini AI & Moderation',
-            desc: '3D holographic AI orb grounded in PostgreSQL + AI-moderated 5/10s fan chat.',
-          },
-        ].map(({ icon: Icon, title, desc }) => (
-          <div
-            key={title}
-            className="rounded-2xl border border-slate-800/80 bg-[#0d1526]/80 p-5 backdrop-blur"
-          >
-            <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-              <Icon className="h-5 w-5" />
+          ) : (
+            <div className="panel p-4">
+              <p className="text-[15px]">Watch highlights and coaching from official channels:</p>
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {(videos?.official_channels || []).map((c) => (
+                  <li key={c.url}><Button as="a" size="sm" href={c.url} target="_blank" rel="noopener">{c.name}</Button></li>
+                ))}
+              </ul>
             </div>
-            <h3 className="font-display text-sm font-bold text-white">{title}</h3>
-            <p className="mt-1 text-xs leading-relaxed text-slate-400">{desc}</p>
-          </div>
-        ))}
+          )}
+          <Footer />
+        </div>
       </section>
     </div>
   )

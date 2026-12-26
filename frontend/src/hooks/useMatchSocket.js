@@ -1,141 +1,94 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, buildWsUrl, getToken } from '../lib/api'
+import { buildWsUrl } from '../lib/api'
 
 /**
- * Connects to /ws?matchId={id}&since={lastSeq} with automatic exponential-backoff
- * reconnection and strict seq deduplication so zero deliveries are lost or duplicated.
+ * One WebSocket per match with exponential-backoff reconnection. It always reconnects with the
+ * last sequence number it processed, so the server replays exactly what was missed, and it drops
+ * anything at or below that number, so no delivery is handled twice.
+ *
+ * `matchId` stays null until the REST snapshot has loaded; `startSeq` is that snapshot's last ball.
  */
-export function useMatchSocket(matchId, { onBall, onScore, onChat, onChatError, onAiCommentary, onBallAiCommentary, onInningsTransition } = {}) {
-  const [status, setStatus] = useState('disconnected') // connecting | live | reconnecting | disconnected
+export function useMatchSocket(matchId, startSeq, onEvent) {
+  const [status, setStatus] = useState('connecting') // connecting | live | reconnecting
   const [lastSeq, setLastSeq] = useState(0)
-  const [reconnectCount, setReconnectCount] = useState(0)
-
-  const wsRef = useRef(null)
-  const lastSeqRef = useRef(0)
-  const retryRef = useRef(null)
-  const attemptRef = useRef(0)
-  const closedManuallyRef = useRef(false)
-
-  const handlersRef = useRef({})
-  handlersRef.current = {
-    onBall,
-    onScore,
-    onChat,
-    onChatError,
-    onAiCommentary,
-    onBallAiCommentary,
-    onInningsTransition,
-  }
+  const socketRef = useRef(null)
+  const reconnectRef = useRef(() => {})
+  const handler = useRef(onEvent)
+  handler.current = onEvent
 
   useEffect(() => {
-    lastSeqRef.current = 0
-    setLastSeq(0)
-  }, [matchId])
+    if (!matchId) return
+    let seq = startSeq
+    let attempts = 0
+    let timer
+    let closed = false
+    setLastSeq(seq)
 
-  const syncSeq = useCallback((seq) => {
-    if (typeof seq === 'number' && seq > lastSeqRef.current) {
-      lastSeqRef.current = seq
-      setLastSeq(seq)
-    }
-  }, [])
-
-  const connect = useCallback(() => {
-    if (!matchId || closedManuallyRef.current) return
-    if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
-      return
-    }
-    setStatus(attemptRef.current > 0 ? 'reconnecting' : 'connecting')
-    const url = buildWsUrl(matchId, lastSeqRef.current)
-    const socket = new WebSocket(url)
-    wsRef.current = socket
-
-    socket.onopen = () => {
-      attemptRef.current = 0
-      setStatus('live')
-    }
-
-    socket.onmessage = (ev) => {
-      let data
-      try {
-        data = JSON.parse(ev.data)
-      } catch {
-        return
+    const connect = () => {
+      clearTimeout(timer)
+      setStatus(attempts ? 'reconnecting' : 'connecting')
+      const ws = new WebSocket(buildWsUrl(matchId, seq))
+      socketRef.current = ws
+      ws.onopen = () => {
+        if (ws !== socketRef.current) return
+        attempts = 0
+        setStatus('live')
       }
-      if (data.type === 'ball' && data.ball) {
-        if (data.ball.seq > lastSeqRef.current) {
-          lastSeqRef.current = data.ball.seq
-          setLastSeq(data.ball.seq)
-          handlersRef.current.onBall?.(data.ball)
+      ws.onmessage = ({ data }) => {
+        if (ws !== socketRef.current) return
+        let event
+        try {
+          event = JSON.parse(data)
+        } catch {
+          return
         }
-      } else if (data.type === 'score') {
-        handlersRef.current.onScore?.(data.score, data.match)
-      } else if (data.type === 'chat' && data.message) {
-        handlersRef.current.onChat?.(data.message)
-      } else if (data.type === 'chat_error') {
-        handlersRef.current.onChatError?.(data)
-      } else if (data.type === 'ai_commentary') {
-        handlersRef.current.onAiCommentary?.(data)
-      } else if (data.type === 'ball_ai_commentary') {
-        handlersRef.current.onBallAiCommentary?.(data)
-      } else if (data.type === 'innings_transition') {
-        handlersRef.current.onInningsTransition?.(data.transition)
+        if (event.type === 'ball') {
+          if (event.ball.seq <= seq) return
+          seq = event.ball.seq
+          setLastSeq(seq)
+        }
+        handler.current(event)
+      }
+      ws.onclose = () => {
+        if (closed || ws !== socketRef.current) return
+        attempts += 1
+        setStatus('reconnecting')
+        timer = setTimeout(connect, Math.min(1000 * 1.6 ** (attempts - 1), 8000))
       }
     }
-
-    socket.onclose = () => {
-      if (closedManuallyRef.current) {
-        setStatus('disconnected')
-        return
-      }
-      attemptRef.current += 1
-      setReconnectCount((c) => c + 1)
-      setStatus('reconnecting')
-      const delay = Math.min(1000 * Math.pow(1.6, attemptRef.current - 1), 8000)
-      retryRef.current = window.setTimeout(connect, delay)
+    const reconnect = () => {
+      const old = socketRef.current
+      attempts = 1
+      connect()
+      old?.close()
     }
-
-    socket.onerror = () => {
-      socket.close()
+    // Phones suspend sockets in the background: catch up as soon as the page is visible again
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && socketRef.current?.readyState !== WebSocket.OPEN) reconnect()
     }
-  }, [matchId])
-
-  useEffect(() => {
-    closedManuallyRef.current = false
-    attemptRef.current = 0
+    reconnectRef.current = reconnect
     connect()
+    window.addEventListener('online', reconnect)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      closedManuallyRef.current = true
-      if (retryRef.current) clearTimeout(retryRef.current)
-      if (wsRef.current) {
-        wsRef.current.close()
-        wsRef.current = null
-      }
+      closed = true
+      clearTimeout(timer)
+      window.removeEventListener('online', reconnect)
+      document.removeEventListener('visibilitychange', onVisible)
+      const ws = socketRef.current
+      socketRef.current = null
+      // Closing a socket mid-handshake logs a browser error; let it open first
+      if (ws?.readyState === WebSocket.CONNECTING) ws.onopen = () => ws.close()
+      else ws?.close()
     }
-  }, [connect])
+  }, [matchId, startSeq])
 
-  const sendChatMessage = useCallback(
-    async (text) => {
-      const tok = getToken()
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && tok) {
-        wsRef.current.send(JSON.stringify({ type: 'chat', token: tok, text }))
-        return { via: 'ws' }
-      }
-      const msg = await api.sendChat(matchId, text)
-      return { via: 'rest', message: msg }
-    },
-    [matchId]
-  )
+  const send = useCallback((payload) => {
+    if (socketRef.current?.readyState !== WebSocket.OPEN) return false
+    socketRef.current.send(JSON.stringify(payload))
+    return true
+  }, [])
+  const reconnect = useCallback(() => reconnectRef.current(), [])
 
-  const reconnectNow = useCallback(() => {
-    if (retryRef.current) clearTimeout(retryRef.current)
-    if (wsRef.current) {
-      wsRef.current.close()
-      wsRef.current = null
-    }
-    closedManuallyRef.current = false
-    attemptRef.current = 1
-    connect()
-  }, [connect])
-
-  return { status, lastSeq, reconnectCount, syncSeq, sendChatMessage, reconnectNow }
+  return { status, lastSeq, send, reconnect }
 }

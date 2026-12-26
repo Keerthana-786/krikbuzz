@@ -1,766 +1,362 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import {
-  Activity,
-  Award,
-  BarChart3,
-  Camera,
-  Maximize2,
-  MessageSquare,
-  Minimize2,
-  Pause,
-  Play,
-  Sparkles,
-  Target,
-  Zap,
-} from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams } from 'react-router-dom'
+import { AnimatePresence, motion } from 'framer-motion'
+import { ChevronDown, ChevronUp, Crosshair, Maximize, Minimize, Pause, Play, Sparkles } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
-import { useMatchSocket } from '../hooks/useMatchSocket'
-import { SceneShell, Default2DFallback } from '../components/3d/SceneShell'
-import { CAMERA_PRESETS, StadiumScene } from '../components/3d/StadiumScene'
-import {
-  BallPill,
-  ConnectionPill,
-  EmptyState,
-  ErrorBanner,
-  LoadingState,
-  MatchSelector,
-  StatusBadge,
-  TeamBadge,
-} from '../components/UI'
+import { useGraphics } from '../context/GraphicsContext'
+import { useLiveDetail, useMatch } from '../context/MatchContext'
+import { MomentBanner, ScoreBug, useThisOver } from '../components/Scoreboard'
+import { BallPill, Button, ConnectionPill, DataTable, EmptyState, ErrorBanner, LoadingState, MatchSelector, Tabs, cx, usePage } from '../components/UI'
+import { CAMERA_MODES } from '../world/cameras'
+import { useWorld, world } from '../world/worldStore'
+
+const FEED_PAGE = 40
+
+function Commentary() {
+  const { balls, overNotes } = useMatch()
+  const [shown, setShown] = useState(FEED_PAGE)
+  if (!balls.length) return <EmptyState title="Waiting for the first ball" description="Deliveries appear here and on the pitch as soon as play begins." />
+  const notes = new Map(overNotes.map((n) => [`${n.innings}-${n.over}`, n.text]))
+  const recent = balls.slice(-shown).reverse()
+  return (
+    <>
+      <ol>
+        {recent.map((b, i) => {
+          const newer = recent[i - 1]
+          const overEnd = newer && (newer.over !== b.over || newer.innings_number !== b.innings_number)
+          const note = (overEnd || !newer) && notes.get(`${b.innings_number}-${b.over}`)
+          return (
+            <li key={b.seq}>
+              {note && (
+                <div className="border-b border-line bg-gold/10 px-4 py-3">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-gold">
+                    <Sparkles className="size-4" aria-hidden /> AI summary, over {b.over}
+                  </p>
+                  <p className="mt-1 text-[15px]">{note}</p>
+                </div>
+              )}
+              <div className="flex gap-3 border-b border-line/60 px-4 py-2.5">
+                <BallPill label={b.label} size="sm" />
+                <div className="min-w-0">
+                  <p className="text-[15px] leading-snug">{b.commentary}</p>
+                  {b.ai_commentary && (
+                    <p className="mt-1 flex gap-1.5 text-[15px] leading-snug text-gold">
+                      <Sparkles className="mt-0.5 size-4 shrink-0" aria-label="AI commentary" />
+                      {b.ai_commentary}
+                    </p>
+                  )}
+                  <p className="mt-0.5 text-sm text-muted">
+                    Innings {b.innings_number}, over {b.over}
+                  </p>
+                </div>
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+      {shown < balls.length && (
+        <div className="p-3 text-center">
+          <Button size="sm" onClick={() => setShown((n) => n + FEED_PAGE)}>
+            Show earlier balls
+          </Button>
+        </div>
+      )}
+    </>
+  )
+}
+
+function InningsPicker({ value, onChange }) {
+  const { detail } = useMatch()
+  if (detail.innings.length < 2) return null
+  return <Tabs label="Innings" className="border-b border-line px-2" value={value} onChange={onChange} tabs={detail.innings.map((i) => [i.number, `${i.batting_team_short} innings`])} />
+}
+
+function Scorecard({ inn }) {
+  return (
+    <>
+      <DataTable
+        caption={`${inn.batting_team} batting`}
+        head={['Batter', 'R', 'B', '4s', '6s', 'SR']}
+        rows={inn.batting.map((p) => ({
+          key: p.player_id,
+          active: !p.out && inn.score.complete === false,
+          cells: [<>{p.name}<span className="block text-sm font-normal text-muted">{p.status}</span></>, p.runs, p.balls, p.fours, p.sixes, p.strike_rate.toFixed(1)],
+        }))}
+      />
+      <p className="border-y border-line px-4 py-2 text-[15px] text-muted">
+        Extras {inn.extras.total} (wides {inn.extras.wides}, no-balls {inn.extras.noballs})
+      </p>
+      <DataTable
+        caption={`${inn.bowling_team} bowling`}
+        head={['Bowler', 'O', 'R', 'W', 'Econ']}
+        rows={inn.bowling.map((p) => ({ key: p.player_id, cells: [p.name, p.overs, p.runs, p.wickets, p.economy.toFixed(2)] }))}
+      />
+      {inn.fall_of_wickets.length > 0 && (
+        <div className="border-t border-line px-4 py-3">
+          <h3 className="text-lg font-semibold">Fall of wickets</h3>
+          <ul className="mt-1 space-y-0.5 text-[15px]">
+            {inn.fall_of_wickets.map((f) => (
+              <li key={f.wicket}>
+                <span className="num text-lg font-semibold">{f.runs}/{f.wicket}</span> {f.batter}, {f.over} overs
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}
+
+function Overs({ inn }) {
+  if (!inn.overs_breakdown.length) return <EmptyState title="No overs bowled yet" />
+  return (
+    <ol>
+      {[...inn.overs_breakdown].reverse().map((o) => (
+        <li key={o.over} className="border-b border-line/60 px-4 py-3">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="font-semibold">
+              Over {o.over}
+              {!o.complete && !inn.score.complete && <span className="ml-2 text-sm font-medium text-gold">in progress</span>}
+            </span>
+            <span className="num text-lg">
+              {o.runs} runs{o.wickets ? `, ${o.wickets} wkt` : ''}, {o.cumulative_runs}/{o.cumulative_wickets}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {o.deliveries.map((l, i) => (
+              <BallPill key={i} label={l} size="sm" />
+            ))}
+          </div>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function Crease() {
+  const { detail: d } = useMatch()
+  const over = useThisOver()
+  const stand = d.innings.at(-1)?.partnerships.find((p) => p.unbroken)
+  return (
+    <div className="text-[15px]">
+      <ul>
+        {d.current_batsmen.map((b) => (
+          <li key={b.player_id} className="flex items-baseline justify-between gap-3 border-b border-line/60 px-4 py-2.5">
+            <span className="min-w-0 truncate">
+              {b.name}
+              {b.role === 'striker' && <span className="ml-1.5 text-sm font-semibold text-gold">on strike</span>}
+            </span>
+            <span className="num shrink-0 text-xl font-semibold">
+              {b.runs} <span className="text-base font-medium text-muted">({b.balls})</span>
+            </span>
+          </li>
+        ))}
+        {d.current_bowler && (
+          <li className="flex items-baseline justify-between gap-3 px-4 py-2.5">
+            <span className="min-w-0 truncate">
+              {d.current_bowler.name} <span className="text-sm text-muted">bowling</span>
+            </span>
+            <span className="num shrink-0 text-xl font-semibold">
+              {d.current_bowler.wickets}/{d.current_bowler.runs} <span className="text-base font-medium text-muted">({d.current_bowler.overs})</span>
+            </span>
+          </li>
+        )}
+      </ul>
+      <div className="flex items-center gap-1.5 border-t border-line px-4 py-2.5 sm:hidden" aria-label="This over">
+        {over.map((b) => <BallPill key={b.seq} label={b.label} size="sm" />)}
+      </div>
+      {stand && (
+        <p className="border-t border-line px-4 py-2.5 text-muted">
+          Partnership {stand.runs} off {stand.balls}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function AdminControls() {
+  const { user } = useAuth()
+  const { detail, matchRef, reload, refreshDetail, setNotice } = useMatch()
+  const [busy, setBusy] = useState(false)
+  if (user?.role !== 'admin' || (detail.status === 'completed' && matchRef !== 'demo')) return null
+  const act = async () => {
+    setBusy(true)
+    try {
+      if (detail.simulating) await api.pause(detail.id)
+      else await api.simulate(matchRef)
+      setNotice(detail.simulating ? 'Simulator paused.' : 'Simulator running.')
+      // Starting a finished demo opens a new match, which needs a fresh snapshot
+      await (detail.status === 'completed' ? reload() : refreshDetail())
+    } catch (e) {
+      setNotice(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Button size="sm" className="!bg-panel/90" disabled={busy} onClick={act}>
+      {detail.simulating ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
+      {detail.simulating ? 'Pause simulator' : 'Start simulator'}
+    </Button>
+  )
+}
+
+function CameraBar() {
+  const { config } = useGraphics()
+  const mode = useWorld((s) => s.camera)
+  const immersive = useWorld((s) => s.immersive)
+  const pick = (camera) => world.set({ camera, cameraNonce: world.get().cameraNonce + 1 })
+
+  const toggle = async () => {
+    const next = !immersive
+    world.set({ immersive: next })
+    try {
+      // Not available on iPhone; hiding the page chrome still gives a full-screen stadium there
+      if (next) await document.documentElement.requestFullscreen?.()
+      else if (document.fullscreenElement) await document.exitFullscreen()
+    } catch {
+      /* the browser declined full screen; immersive mode still works */
+    }
+  }
+  useEffect(() => {
+    const onChange = () => !document.fullscreenElement && world.set({ immersive: false })
+    document.addEventListener('fullscreenchange', onChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange)
+      world.set({ immersive: false })
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    }
+  }, [])
+
+  return (
+    <div className="panel flex max-w-full items-center gap-1 p-1">
+      {config.use3D && (
+        <>
+          <div role="group" aria-label="Camera" className="scroll-x flex min-w-0 gap-1">
+            {Object.entries(CAMERA_MODES).map(([key, m]) => (
+              <button key={key} type="button" aria-pressed={mode === key} onClick={() => pick(key)} className={cx('min-h-10 shrink-0 rounded-md px-3 text-sm font-semibold transition-colors', mode === key ? 'bg-ink text-night' : 'text-muted hover:text-ink')}>
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={() => pick(mode)} aria-label="Reset camera" title="Reset camera" className="grid size-10 shrink-0 place-items-center rounded-md text-muted hover:text-ink">
+            <Crosshair className="size-5" />
+          </button>
+        </>
+      )}
+      <button type="button" onClick={toggle} aria-pressed={immersive} aria-label={immersive ? 'Exit full stadium' : 'Full stadium'} title={immersive ? 'Exit full stadium' : 'Full stadium'} className="grid size-10 shrink-0 place-items-center rounded-md text-gold">
+        {immersive ? <Minimize className="size-5" /> : <Maximize className="size-5" />}
+      </button>
+    </div>
+  )
+}
 
 export function LiveMatchPage() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const matchId = !id || id.toLowerCase() === 'demo' ? 1 : Number(id) || 1
-  const { user } = useAuth()
-
-  const [matches, setMatches] = useState([])
-  const [detail, setDetail] = useState(null)
-  const [balls, setBalls] = useState([])
-  const [overComms, setOverComms] = useState([])
-  const [tab, setTab] = useState('commentary') // commentary | scorecard | overs
-  const [activeInn, setActiveInn] = useState(1)
-  const [cameraMode, setCameraMode] = useState('broadcast')
-  const [immersive, setImmersive] = useState(false)
-  const [ballTriggerKey, setBallTriggerKey] = useState(0)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [simNotice, setSimNotice] = useState('')
-  const [flash, setFlash] = useState(false)
-
-  const refreshDetail = useCallback(async () => {
-    try {
-      const d = await api.match(matchId)
-      setDetail(d)
-      setOverComms(d.over_commentaries || [])
-      if (d.current_innings) {
-        setActiveInn((prev) => (prev > d.innings.length ? d.current_innings : prev))
-      }
-    } catch (e) {
-      setError(e.message || 'Failed to load match')
-    }
-  }, [matchId])
-
-  const loadInitial = useCallback(async () => {
-    setLoading(true)
-    setError('')
-    try {
-      const [list, d, b] = await Promise.all([
-        api.matches(),
-        api.match(matchId),
-        api.balls(matchId, 0),
-      ])
-      setMatches(list)
-      setDetail(d)
-      setBalls(b)
-      setOverComms(d.over_commentaries || [])
-      setActiveInn(d.current_innings || 1)
-      if (b.length) {
-        syncSeq(b[b.length - 1].seq)
-      }
-    } catch (e) {
-      setError(e.message || 'Failed to load match data')
-    } finally {
-      setLoading(false)
-    }
-  }, [matchId])
-
-  const { status: wsStatus, lastSeq, syncSeq, reconnectNow } = useMatchSocket(matchId, {
-    onBall: (ball) => {
-      setBalls((prev) => (prev.some((x) => x.seq === ball.seq) ? prev : [...prev, ball]))
-      setBallTriggerKey((k) => k + 1)
-      setFlash(true)
-      window.setTimeout(() => setFlash(false), 750)
-    },
-    onScore: (score, matchSummary) => {
-      if (matchSummary) {
-        setDetail((prev) =>
-          prev ? { ...prev, ...matchSummary, score: score || matchSummary.score } : prev
-        )
-        if ((score?.legal_balls ?? 0) % 6 === 0 || tab !== 'commentary') {
-          refreshDetail()
-        }
-      } else {
-        refreshDetail()
-      }
-    },
-    onAiCommentary: (ev) => {
-      setOverComms((prev) => {
-        if (prev.some((x) => x.innings === ev.innings && x.over === ev.over)) return prev
-        return [{ innings: ev.innings, over: ev.over, text: ev.text, source: ev.source || 'gemini' }, ...prev]
-      })
-    },
-    onBallAiCommentary: (ev) => {
-      setBalls((prev) =>
-        prev.map((b) => (b.seq === ev.seq ? { ...b, ai_commentary: ev.text } : b))
-      )
-    },
-    onInningsTransition: (tr) => {
-      if (tr?.to_innings) {
-        setActiveInn(tr.to_innings)
-        setSimNotice(`Innings break! Target set to ${tr.target} for ${tr.batting_team}.`)
-      } else if (tr?.completed) {
-        setSimNotice(`Match completed: ${tr.result_text}`)
-      }
-      refreshDetail()
-    },
-  })
+  const { config } = useGraphics()
+  const { detail, matchRef, setMatchRef, loading, error, reload, notice, balls } = useMatch()
+  const immersive = useWorld((s) => s.immersive)
+  const [tab, setTab] = useState('commentary')
+  const [open, setOpen] = useState(() => window.innerWidth >= 1024)
+  const [pickedInnings, setPickedInnings] = useState(null)
+  usePage('live', detail ? `${detail.team_a_short} v ${detail.team_b_short}` : 'Live match')
+  useLiveDetail(open)
+  useEffect(() => world.set({ sheet: open }), [open])
 
   useEffect(() => {
-    loadInitial()
-  }, [loadInitial])
+    setMatchRef((id || 'demo').toLowerCase())
+    setPickedInnings(null)
+  }, [id, setMatchRef])
 
-  const handleSimulate = async () => {
-    setSimNotice('')
-    try {
-      await api.simulate(matchId)
-      setSimNotice('Simulator started — bowling one delivery every ~2.5s.')
-      refreshDetail()
-    } catch (e) {
-      setSimNotice(e.message)
-    }
-  }
+  const stale = matchRef !== (id || 'demo').toLowerCase()
+  if ((loading || stale) && !error) return <div className="relative z-10 pt-[40svh]"><LoadingState label="Taking your seat" /></div>
+  if (!detail || error)
+    return (
+      <div className="stage relative z-10 mx-auto max-w-lg px-4 pt-[30svh]">
+        <ErrorBanner message={error || 'This match could not be loaded.'} onRetry={reload} />
+        <Button className="mt-3" onClick={() => navigate('/match/demo')}>Open the live demo</Button>
+      </div>
+    )
 
-  const handlePause = async () => {
-    setSimNotice('')
-    try {
-      const res = await api.pause(matchId)
-      setSimNotice(res.status === 'paused' ? 'Simulator paused.' : 'Simulator is not currently running.')
-      refreshDetail()
-    } catch (e) {
-      setSimNotice(e.message)
-    }
-  }
-
-  if (loading) return <LoadingState label="Loading 3D Live Stadium..." />
-  if (error && !detail) return <ErrorBanner message={error} onRetry={loadInitial} />
-
-  const currentInnObj = detail?.innings?.find((i) => i.number === activeInn) || detail?.innings?.[0]
-  const recentBalls = [...balls].slice(-12)
-  const latestBall = balls[balls.length - 1] || null
-  const reversedBalls = [...balls].reverse()
+  const inn = detail.innings.find((i) => i.number === pickedInnings) || detail.innings.at(-1)
+  const lastBall = balls.at(-1)
+  const tabs = [['commentary', 'Ball by ball'], ['crease', 'At the crease'], ['scorecard', 'Scorecard'], ['overs', 'Overs']]
 
   return (
-    <div className="space-y-6 pb-12">
-      {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <MatchSelector
-            matches={matches}
-            selectedId={matchId}
-            onChange={(newId) => navigate(`/match/${newId}`)}
-          />
-          <ConnectionPill status={wsStatus} lastSeq={lastSeq} onReconnect={reconnectNow} />
-        </div>
+    <div className="stage fixed inset-0 z-10 overflow-hidden">
+      <MomentBanner />
+      <p className="sr-only" aria-live="polite">
+        {lastBall && `${lastBall.commentary}. ${detail.batting_team} ${detail.score.runs} for ${detail.score.wickets}`}
+      </p>
 
-        {/* Admin Simulator Controls */}
-        {user?.role === 'admin' && detail?.status !== 'completed' && (
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleSimulate}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:bg-emerald-400"
-            >
-              <Play className="h-3.5 w-3.5" />
-              {detail?.simulating ? 'Running' : 'Start Simulator'}
+      {!immersive && (
+        <div className="absolute inset-x-3 top-[calc(var(--nav)+.6rem)] flex flex-wrap items-center gap-2 sm:inset-x-6 lg:inset-x-8">
+          <MatchSelector onChange={(slug) => navigate(`/match/${slug}`)} />
+          <ConnectionPill />
+          <AdminControls />
+        </div>
+      )}
+      <AnimatePresence>
+        {notice && (
+          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} role="status" className="panel absolute inset-x-3 top-[calc(var(--nav)+3.8rem)] mx-auto max-w-lg px-4 py-2.5 text-center text-[15px] font-medium">
+            {notice}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Crease panel, always open beside the pitch on large screens */}
+      {!immersive && (
+        <aside aria-label="At the crease" className="panel absolute top-[calc(var(--nav)+4.4rem)] left-8 hidden w-72 xl:block">
+          <h2 className="border-b border-line px-4 py-2.5 text-lg font-semibold">At the crease</h2>
+          <Crease />
+        </aside>
+      )}
+
+      <div className={cx('pointer-events-none absolute inset-x-0 bottom-0 flex flex-col gap-2 short:flex-row-reverse short:items-end px-3 pb-[calc(var(--tabs)+.6rem)] sm:px-6 lg:pl-8 lg:pb-6', !immersive && 'lg:right-[23rem] xl:right-[25rem]')}>
+        <div className="flex min-w-0 justify-center short:flex-1">
+          <CameraBar />
+        </div>
+        <ScoreBug className="mx-auto w-full max-w-3xl short:max-w-96" />
+
+        {/* Phones and tablets: a sheet that opens over the ground */}
+        {!immersive && (
+          <section aria-label="Match details" className="panel overflow-hidden !bg-panel/92 lg:hidden short:hidden">
+            <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex min-h-11 w-full items-center justify-between px-4 text-[15px] font-semibold">
+              {open ? 'Hide details' : 'Commentary and scorecard'}
+              {open ? <ChevronDown className="size-5 text-muted" aria-hidden /> : <ChevronUp className="size-5 text-muted" aria-hidden />}
             </button>
-            <button
-              onClick={handlePause}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 transition hover:border-amber-500/50 hover:text-amber-300"
-            >
-              <Pause className="h-3.5 w-3.5" />
-              Pause
-            </button>
-          </div>
+            {open && <Details {...{ tabs, tab, setTab, inn, setPickedInnings }} className="h-[36svh]" />}
+          </section>
         )}
       </div>
 
-      {simNotice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-medium text-emerald-200">
-          {simNotice}
-        </div>
-      )}
-
-      {/* Interactive 3D Stadium Viewport + Floating Camera Switcher */}
-      <section
-        className={
-          immersive
-            ? 'fixed inset-0 z-50 bg-[#050a14]'
-            : 'relative h-[400px] sm:h-[480px] lg:h-[520px] overflow-hidden rounded-3xl border border-amber-500/25 bg-[#050a14] shadow-2xl'
-        }
-      >
-        <SceneShell
-          camera={{ position: [14, 15, 34], fov: 46 }}
-          fallback={<Default2DFallback title="3D Cricket Stadium" subtitle="Live 2D Broadcast Fallback" />}
-        >
-          <StadiumScene
-            match={detail}
-            latestBall={latestBall}
-            ballTriggerKey={ballTriggerKey}
-            cameraMode={cameraMode}
-            autoOrbit={false}
-            showHudScoreboard
-          />
-        </SceneShell>
-
-        {/* Top-left Live Delivery Pill */}
-        {latestBall && (
-          <div className="pointer-events-none absolute left-4 top-4 z-10 flex items-center gap-2 rounded-2xl border border-slate-700/80 bg-[#060c18]/85 px-3.5 py-2 backdrop-blur-xl">
-            <BallPill
-              label={latestBall.label}
-              wicket={latestBall.wicket}
-              batRuns={latestBall.bat_runs}
-              extraType={latestBall.extra_type}
-              size="sm"
-            />
-            <span className="max-w-[200px] sm:max-w-xs truncate text-xs font-medium text-slate-200">
-              {latestBall.commentary}
-            </span>
-          </div>
-        )}
-
-        {/* Camera Angle Controls + Fullscreen Stadium Toggle */}
-        <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-[#060c18]/80 px-3 py-2 backdrop-blur-xl">
-          <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            <Camera className="h-3.5 w-3.5 text-amber-400" />
-            Camera
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {Object.entries(CAMERA_PRESETS).map(([key, preset]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setCameraMode(key)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
-                  cameraMode === key
-                    ? 'bg-amber-400 text-slate-950 shadow'
-                    : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setImmersive((v) => !v)}
-              title={immersive ? 'Exit Full-Screen Stadium' : 'Enter Full-Screen Stadium'}
-              className="ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:border-amber-400/60"
-            >
-              {immersive ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-              <span className="hidden sm:inline">{immersive ? 'Exit' : 'Fullscreen'}</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* Broadcast Scoreboard HUD */}
-      {detail && (
-        <section
-          className={`rounded-3xl border border-slate-800 bg-gradient-to-br from-[#0e1a30]/95 via-[#0b1322]/95 to-[#091c18]/95 p-6 sm:p-7 shadow-2xl transition ${
-            flash ? 'animate-flash-green border-emerald-500/50' : ''
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <div className="flex items-center gap-2.5">
-              <StatusBadge status={detail.status} />
-              <span className="text-xs font-medium text-slate-400">
-                {detail.title} · {detail.venue}
-              </span>
-            </div>
-            <span className="rounded-md bg-slate-800/80 px-2.5 py-1 font-mono text-[11px] text-slate-300">
-              {detail.format} · {detail.overs_limit} Overs
-            </span>
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-12 lg:items-center">
-            <div className="lg:col-span-7 space-y-3">
-              <div className="flex items-center gap-4">
-                <TeamBadge short={currentInnObj?.batting_team_short || detail.team_a_short} size="lg" />
-                <div>
-                  <div className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-                    Innings {detail.current_innings} · Batting
-                  </div>
-                  <h1 className="font-display text-2xl font-bold text-white sm:text-3xl">
-                    {detail.batting_team}
-                  </h1>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-baseline gap-4">
-                <span className="font-display text-5xl font-bold tabular-nums tracking-tight text-white sm:text-6xl">
-                  {detail.score.runs}/{detail.score.wickets}
-                </span>
-                <span className="font-mono text-xl font-medium text-slate-300">
-                  ({detail.score.overs} ov)
-                </span>
-              </div>
-
-              {detail.result_text ? (
-                <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-1.5 text-sm font-bold text-emerald-300">
-                  <Award className="h-4 w-4" />
-                  {detail.result_text}
-                </div>
-              ) : detail.score.target ? (
-                <p className="text-sm text-amber-300">
-                  Target <strong>{detail.score.target}</strong> · Need{' '}
-                  <strong>{detail.score.required_runs}</strong> runs from{' '}
-                  <strong>{detail.score.balls_remaining}</strong> balls
-                  {detail.score.required_run_rate !== null && (
-                    <> · RRR <strong className="font-mono">{detail.score.required_run_rate.toFixed(2)}</strong></>
-                  )}
-                </p>
-              ) : (
-                <p className="text-xs text-slate-400">
-                  {detail.status === 'upcoming'
-                    ? 'Match ready to begin. Log in as admin to start the live simulator.'
-                    : `Live stream synced through delivery #${lastSeq}`}
-                </p>
-              )}
-            </div>
-
-            <div className="lg:col-span-5 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-3">
-              <div className="rounded-2xl border border-slate-800 bg-[#070d19]/80 p-3.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Run Rate</div>
-                <div className="mt-1 font-mono text-2xl font-bold text-emerald-400 tabular-nums">
-                  {detail.score.run_rate.toFixed(2)}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-slate-800 bg-[#070d19]/80 p-3.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Boundaries</div>
-                <div className="mt-1 font-mono text-2xl font-bold text-white tabular-nums">
-                  {detail.score.fours}
-                  <span className="text-xs text-slate-400">×4</span>{' '}
-                  <span className="text-emerald-400">{detail.score.sixes}</span>
-                  <span className="text-xs text-slate-400">×6</span>
-                </div>
-              </div>
-              <div className="rounded-2xl border border-slate-800 bg-[#070d19]/80 p-3.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Extras</div>
-                <div className="mt-1 font-mono text-2xl font-bold text-amber-300 tabular-nums">
-                  {detail.score.extras}
-                </div>
-              </div>
-              <div className="rounded-2xl border border-slate-800 bg-[#070d19]/80 p-3.5">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Balls Bowled</div>
-                <div className="mt-1 font-mono text-2xl font-bold text-slate-200 tabular-nums">
-                  {detail.total_balls}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-5">
-            <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Recent Balls
-            </span>
-            {recentBalls.length === 0 ? (
-              <span className="text-xs text-slate-500">No deliveries bowled yet.</span>
-            ) : (
-              recentBalls.map((b) => (
-                <BallPill
-                  key={b.seq}
-                  label={b.label}
-                  wicket={b.wicket}
-                  batRuns={b.bat_runs}
-                  extraType={b.extra_type}
-                />
-              ))
-            )}
-          </div>
+      {/* Desktop, and phones held sideways: a collapsible side panel */}
+      {!immersive && (
+        <section aria-label="Match details" className={cx('panel absolute right-8 top-[calc(var(--nav)+.6rem)] hidden w-[21rem] flex-col overflow-hidden xl:w-[23rem] lg:flex short:right-3 short:z-10 short:flex short:w-72', open && 'bottom-6 short:bottom-[calc(var(--tabs)+.6rem)] short:!bg-panel')}>
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex min-h-10 shrink-0 items-center justify-between px-4 text-[15px] font-semibold">
+            Match centre
+            {open ? <ChevronUp className="size-5 text-muted" aria-hidden /> : <ChevronDown className="size-5 text-muted" aria-hidden />}
+          </button>
+          {open && <Details {...{ tabs, tab, setTab, inn, setPickedInnings }} className="min-h-0 flex-1" />}
         </section>
       )}
+      {config.reducedMotion && <p className="sr-only">Reduced motion is on: deliveries are shown without camera movement.</p>}
+    </div>
+  )
+}
 
-      {/* Main Grid */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-8 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex rounded-xl border border-slate-800 bg-[#0d1526] p-1">
-              {[
-                { key: 'commentary', label: 'Ball-by-Ball', icon: Activity },
-                { key: 'scorecard', label: 'Scorecard', icon: BarChart3 },
-                { key: 'overs', label: 'Overs', icon: Zap },
-              ].map(({ key, label, icon: Icon }) => (
-                <button
-                  key={key}
-                  onClick={() => setTab(key)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
-                    tab === key
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {detail?.innings?.length > 1 && (
-              <div className="inline-flex rounded-xl border border-slate-800 bg-[#0d1526] p-1">
-                {detail.innings.map((inn) => (
-                  <button
-                    key={inn.number}
-                    onClick={() => setActiveInn(inn.number)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                      activeInn === inn.number
-                        ? 'bg-slate-700 text-white'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Inn {inn.number}: {inn.batting_team_short}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {tab === 'commentary' && (
-            <div className="space-y-4">
-              {overComms.length > 0 && (
-                <div className="space-y-2.5">
-                  {overComms.slice(0, 3).map((oc) => (
-                    <div
-                      key={`${oc.innings}-${oc.over}`}
-                      className="rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/10 to-slate-900/60 p-4"
-                    >
-                      <div className="mb-1.5 flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                        <Sparkles className="h-3.5 w-3.5" />
-                        AI Over Commentary · Inn {oc.innings}, Over {oc.over}
-                      </div>
-                      <p className="text-sm leading-relaxed text-slate-200">{oc.text}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {reversedBalls.length === 0 ? (
-                <EmptyState
-                  icon={Activity}
-                  title="Waiting for first delivery"
-                  description={
-                    user?.role === 'admin'
-                      ? 'Click "Start Simulator" above to launch live 3D ball-by-ball action.'
-                      : 'Deliveries will animate in 3D as soon as the match begins.'
-                  }
-                />
-              ) : (
-                <div className="space-y-2.5">
-                  {reversedBalls.map((b) => (
-                    <div
-                      key={b.seq}
-                      className="animate-slide-in rounded-2xl border border-slate-800/90 bg-[#0d1526]/90 p-4 transition hover:border-slate-700"
-                    >
-                      <div className="flex items-start gap-3.5">
-                        <div className="flex flex-col items-center gap-1 pt-0.5">
-                          <BallPill
-                            label={b.label}
-                            wicket={b.wicket}
-                            batRuns={b.bat_runs}
-                            extraType={b.extra_type}
-                            size="sm"
-                          />
-                          <span className="font-mono text-[10px] text-slate-500">#{b.seq}</span>
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                            <span className="font-mono font-semibold text-slate-300">
-                              Inn {b.innings_number} · Over {b.over}
-                            </span>
-                            {b.striker_name && (
-                              <span>
-                                {b.bowler_name} → <strong className="text-slate-200">{b.striker_name}</strong>
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-1 text-sm text-slate-100">{b.commentary}</p>
-                          {b.ai_commentary && (
-                            <p className="mt-2 flex items-start gap-1.5 rounded-lg border border-emerald-500/20 bg-emerald-500/5 px-2.5 py-1.5 text-xs text-emerald-200">
-                              <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
-                              {b.ai_commentary}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {tab === 'scorecard' && currentInnObj && (
-            <div className="space-y-5">
-              <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1526]">
-                <div className="border-b border-slate-800 px-5 py-3.5 flex items-center justify-between">
-                  <h3 className="font-display text-sm font-bold text-white">
-                    {currentInnObj.batting_team} — Batting
-                  </h3>
-                  <span className="font-mono text-xs text-emerald-400">
-                    {currentInnObj.score.runs}/{currentInnObj.score.wickets} ({currentInnObj.score.overs})
-                  </span>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800/80 bg-slate-900/60 text-[10px] uppercase tracking-wider text-slate-400">
-                      <tr>
-                        <th className="px-4 py-2.5">Batter</th>
-                        <th className="px-3 py-2.5 text-right">R</th>
-                        <th className="px-3 py-2.5 text-right">B</th>
-                        <th className="px-3 py-2.5 text-right">4s</th>
-                        <th className="px-3 py-2.5 text-right">6s</th>
-                        <th className="px-4 py-2.5 text-right">SR</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {currentInnObj.batting.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
-                            No batting statistics yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        currentInnObj.batting.map((row) => (
-                          <tr key={row.player_id} className="hover:bg-slate-800/40">
-                            <td className="px-4 py-2.5">
-                              <div className="font-semibold text-white">{row.name}</div>
-                              <div className="text-[10px] text-slate-400">
-                                {row.out ? 'out' : 'not out'} · {row.role}
-                              </div>
-                            </td>
-                            <td className="px-3 py-2.5 text-right font-mono font-bold text-white tabular-nums">{row.runs}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">{row.balls}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">{row.fours}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-emerald-400 tabular-nums">{row.sixes}</td>
-                            <td className="px-4 py-2.5 text-right font-mono text-slate-300 tabular-nums">{row.strike_rate.toFixed(1)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-                <div className="border-t border-slate-800/80 px-5 py-2.5 text-xs text-slate-400">
-                  Extras: <strong className="text-white">{currentInnObj.extras.total}</strong>{' '}
-                  (w {currentInnObj.extras.wides}, nb {currentInnObj.extras.noballs})
-                </div>
-              </div>
-
-              <div className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d1526]">
-                <div className="border-b border-slate-800 px-5 py-3.5">
-                  <h3 className="font-display text-sm font-bold text-white">
-                    {currentInnObj.bowling_team} — Bowling
-                  </h3>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="border-b border-slate-800/80 bg-slate-900/60 text-[10px] uppercase tracking-wider text-slate-400">
-                      <tr>
-                        <th className="px-4 py-2.5">Bowler</th>
-                        <th className="px-3 py-2.5 text-right">O</th>
-                        <th className="px-3 py-2.5 text-right">R</th>
-                        <th className="px-3 py-2.5 text-right">W</th>
-                        <th className="px-4 py-2.5 text-right">Econ</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {currentInnObj.bowling.length === 0 ? (
-                        <tr>
-                          <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
-                            No bowling statistics yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        currentInnObj.bowling.map((row) => (
-                          <tr key={row.player_id} className="hover:bg-slate-800/40">
-                            <td className="px-4 py-2.5 font-semibold text-white">{row.name}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">{row.overs}</td>
-                            <td className="px-3 py-2.5 text-right font-mono text-slate-300 tabular-nums">{row.runs}</td>
-                            <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-300 tabular-nums">{row.wickets}</td>
-                            <td className="px-4 py-2.5 text-right font-mono text-emerald-400 tabular-nums">{row.economy.toFixed(2)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {currentInnObj.fall_of_wickets?.length > 0 && (
-                <div className="rounded-2xl border border-slate-800 bg-[#0d1526] p-5">
-                  <h3 className="mb-3 font-display text-sm font-bold text-white">Fall of Wickets</h3>
-                  <div className="flex flex-wrap gap-2">
-                    {currentInnObj.fall_of_wickets.map((f) => (
-                      <span
-                        key={f.wicket}
-                        className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-200"
-                      >
-                        <strong>{f.runs}-{f.wicket}</strong> ({f.batter}, {f.over} ov)
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {tab === 'overs' && currentInnObj && (
-            <div className="space-y-3">
-              {currentInnObj.overs_breakdown.length === 0 ? (
-                <EmptyState icon={Zap} title="No overs bowled yet" description="Over-by-over analytics will appear here live." />
-              ) : (
-                currentInnObj.overs_breakdown.map((ov) => {
-                  const pct = Math.min(100, Math.round((ov.runs / 20) * 100))
-                  return (
-                    <div
-                      key={ov.over}
-                      className="rounded-2xl border border-slate-800 bg-[#0d1526] p-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                        <div className="flex items-center gap-2.5">
-                          <span className="font-mono text-sm font-bold text-white">Over {ov.over}</span>
-                          <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                            Bucket: {ov.bucket}
-                          </span>
-                          {!ov.complete && (
-                            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                              In progress
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-mono text-sm font-bold text-white">
-                          {ov.runs} runs · <span className="text-rose-400">{ov.wickets} wkt</span>
-                        </span>
-                      </div>
-                      <div className="mb-3 h-2 overflow-hidden rounded-full bg-slate-800">
-                        <div
-                          className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {ov.deliveries.map((lbl, idx) => (
-                          <BallPill key={idx} label={lbl} size="sm" />
-                        ))}
-                      </div>
-                    </div>
-                  )
-                })
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Right Sidebar */}
-        <aside className="lg:col-span-4 space-y-5">
-          {detail && (
-            <div className="rounded-2xl border border-slate-800 bg-[#0d1526] p-5 space-y-4">
-              <h3 className="font-display text-sm font-bold text-white">On the Crease</h3>
-              <div className="space-y-2.5">
-                {detail.current_batsmen?.map((bat) => (
-                  <div
-                    key={bat.player_id}
-                    className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/50 px-3.5 py-2.5"
-                  >
-                    <div>
-                      <div className="text-sm font-semibold text-white">
-                        {bat.name}
-                        {bat.role === 'striker' && <span className="ml-1 text-emerald-400">*</span>}
-                      </div>
-                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
-                        {bat.role === 'striker' ? 'Striker' : 'Non-striker'}
-                      </div>
-                    </div>
-                    <div className="text-right font-mono">
-                      <div className="text-sm font-bold text-white tabular-nums">
-                        {bat.runs} <span className="text-xs font-normal text-slate-400">({bat.balls})</span>
-                      </div>
-                      <div className="text-[10px] text-slate-400">SR {bat.strike_rate.toFixed(1)}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {detail.current_bowler && (
-                <div className="border-t border-slate-800 pt-3">
-                  <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Current Bowler
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/50 px-3.5 py-2.5">
-                    <span className="text-sm font-semibold text-white">{detail.current_bowler.name}</span>
-                    <div className="text-right font-mono text-xs text-slate-300 tabular-nums">
-                      <strong className="text-emerald-400">{detail.current_bowler.wickets}</strong>-
-                      {detail.current_bowler.runs} ({detail.current_bowler.overs})
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-slate-800 bg-[#0d1526] p-5 space-y-2.5">
-            <h3 className="mb-3 font-display text-sm font-bold text-white">3D Match Actions</h3>
-            <Link
-              to={`/predictions?matchId=${matchId}`}
-              className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-semibold text-emerald-200 transition hover:bg-emerald-500/20"
-            >
-              <span className="flex items-center gap-2.5">
-                <Target className="h-4 w-4 text-emerald-400" />
-                3D Over Predictions
-              </span>
-              <span className="text-xs">+10 pts</span>
-            </Link>
-            <Link
-              to={`/analytics?matchId=${matchId}`}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-700 hover:bg-slate-800"
-            >
-              <span className="flex items-center gap-2.5">
-                <BarChart3 className="h-4 w-4 text-emerald-400" />
-                3D Match Analytics
-              </span>
-              <span className="text-xs text-slate-400">Charts</span>
-            </Link>
-            <Link
-              to={`/chat?matchId=${matchId}`}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-700 hover:bg-slate-800"
-            >
-              <span className="flex items-center gap-2.5">
-                <MessageSquare className="h-4 w-4 text-sky-400" />
-                Fan Chat
-              </span>
-              <span className="text-xs text-slate-400">Live</span>
-            </Link>
-            <Link
-              to={`/ask?matchId=${matchId}`}
-              className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-700 hover:bg-slate-800"
-            >
-              <span className="flex items-center gap-2.5">
-                <Sparkles className="h-4 w-4 text-amber-400" />
-                Ask AI Orb
-              </span>
-              <span className="text-xs text-slate-400">Gemini</span>
-            </Link>
-          </div>
-        </aside>
+function Details({ tabs, tab, setTab, inn, setPickedInnings, className }) {
+  return (
+    <div className={cx('flex flex-col', className)}>
+      <Tabs label="Match details" tabs={tabs} value={tab} onChange={setTab} className="shrink-0 border-y border-line px-1" />
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" role="tabpanel" tabIndex={0}>
+        {(tab === 'scorecard' || tab === 'overs') && inn && <InningsPicker value={inn.number} onChange={setPickedInnings} />}
+        {tab === 'commentary' && <Commentary />}
+        {tab === 'crease' && <Crease />}
+        {tab === 'scorecard' && inn && <Scorecard inn={inn} />}
+        {tab === 'overs' && inn && <Overs inn={inn} />}
       </div>
     </div>
   )

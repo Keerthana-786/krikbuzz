@@ -224,7 +224,8 @@ def bowl(db, mid: int, forced_outcome: dict | None = None):
     if wicket:
         what = f"OUT! {batter.name} dismissed by {bowler.name}"
     elif extra:
-        what = f"{extra.upper()}, {runs + extra_runs} run(s)"
+        total = runs + extra_runs
+        what = f"{'Wide' if extra == 'wide' else 'No ball'}, {total} run{'s' if total != 1 else ''}"
     elif runs == 4:
         what = "FOUR! Crisp boundary to the fence"
     elif runs == 6:
