@@ -134,3 +134,30 @@ class ChatMessage(Base):
     match_id: Mapped[int] = col(FK("matches.id"), index=True)
     text: Mapped[str] = col(String(300))
     created_at: Mapped[datetime] = col(default=now)
+
+
+class PushSubscription(Base):
+    """One browser that asked for wicket alerts. Signed-out browsers have no user."""
+
+    __tablename__ = "push_subscriptions"
+    id: Mapped[int] = col(primary_key=True)
+    user_id: Mapped[int | None] = col(FK("users.id"), index=True, default=None)
+    endpoint: Mapped[str] = col(String(1000), unique=True)
+    p256dh: Mapped[str] = col(String(120))
+    auth: Mapped[str] = col(String(40))
+    last_event_id: Mapped[int] = col(default=0)  # newest wicket already claimed for this browser
+    created_at: Mapped[datetime] = col(default=now)
+
+
+class WicketEvent(Base):
+    """Outbox for wicket alerts, written in the same transaction as the ball."""
+
+    __tablename__ = "wicket_events"
+    __table_args__ = (UQ("match_id", "seq"),)
+    id: Mapped[int] = col(primary_key=True)
+    match_id: Mapped[int] = col(FK("matches.id"))
+    seq: Mapped[int]
+    payload: Mapped[str] = col(Text)
+    status: Mapped[str] = col(String(8), default="pending", index=True)  # pending | sent | skipped
+    sent: Mapped[int] = col(default=0)
+    created_at: Mapped[datetime] = col(default=now)

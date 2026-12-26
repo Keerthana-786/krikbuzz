@@ -6,4 +6,5 @@ pyjwt
 bcrypt>=4.1,<5.1
 httpx
 python-dotenv
+pywebpush>=2
 pytest

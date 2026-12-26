@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
-from app import ai, logic, sim, youtube
+from app import ai, logic, sim
 from app.core import Session
 from app.main import app
 
@@ -245,7 +245,7 @@ def test_two_innings_simulation_completion():
         assert seqs == list(range(1, len(seqs) + 1))  # strictly sequential, zero duplicates
 
 
-def test_demo_match_id_and_youtube_videos():
+def test_demo_match_id():
     with TestClient(app) as c:
         # 'demo' resolves to Match 1 across REST and WebSocket
         m_demo = c.get("/api/matches/demo")
@@ -259,20 +259,3 @@ def test_demo_match_id_and_youtube_videos():
             # Verify handshake succeeds and ping/pong works
             ws.send_json({"type": "ping"})
             assert ws.receive_json()["type"] in ("pong", "ball")
-
-        # Unconfigured YouTube returns honest unconfigured state + official channels (no invented IDs)
-        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": ""}):
-            v = c.get("/api/videos?category=highlights").json()
-            assert v["configured"] is False
-            assert v["videos"] == []
-            assert len(v["official_channels"]) >= 2
-
-        # Manual YOUTUBE_VIDEO_URLS parses valid YouTube URLs/IDs
-        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}), patch.object(
-            youtube, "_cached", new=AsyncMock(return_value={"title": "T", "author_name": "A"})
-        ):
-            vm = c.get("/api/videos").json()
-            assert vm["configured"] is True
-            assert vm["mode"] == "manual"
-            assert vm["videos"][0]["id"] == "dQw4w9WgXcQ"
-            assert "youtube-nocookie.com/embed/dQw4w9WgXcQ" in vm["videos"][0]["embed_url"]

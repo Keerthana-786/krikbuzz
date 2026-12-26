@@ -3,6 +3,8 @@ import { useEffect } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useMatch } from '../context/MatchContext'
+import { getToken } from '../lib/api'
+import { isSaved } from '../lib/offlineStore'
 import { kitFor } from '../lib/teams'
 import { world } from '../world/worldStore'
 
@@ -110,10 +112,13 @@ export function Tabs({ tabs, value, onChange, label, className }) {
   )
 }
 
-const STATUS = { live: 'Live', upcoming: 'Upcoming', completed: 'Result' }
-export function StatusBadge({ status }) {
+const STATUS = { live: 'Live', upcoming: 'Upcoming', completed: 'Result', saved: 'Saved' }
+/** "Live" is only ever shown while the server is confirming it. */
+export function StatusBadge({ status: actual }) {
+  const { offline } = useMatch()
+  const status = offline && actual === 'live' ? 'saved' : actual
   return (
-    <span className={cx('inline-flex items-center gap-1.5 text-sm font-semibold', status === 'live' ? 'text-gold' : 'text-muted')}>
+    <span className={cx('inline-flex shrink-0 items-center gap-1.5 text-sm font-semibold whitespace-nowrap', status === 'live' ? 'text-gold' : 'text-muted')}>
       {status === 'live' && <span className="blink size-2 rounded-full bg-gold" />}
       {STATUS[status] || status}
     </span>
@@ -121,8 +126,8 @@ export function StatusBadge({ status }) {
 }
 
 export function ConnectionPill() {
-  const { status, lastSeq, reconnect } = useMatch()
-  const live = status === 'live'
+  const { status, lastSeq, reconnect, offline, online } = useMatch()
+  const live = status === 'live' && !offline
   const Icon = live ? Wifi : WifiOff
   return (
     <button
@@ -132,7 +137,7 @@ export function ConnectionPill() {
       className={cx('panel inline-flex min-h-10 items-center gap-2 px-3 text-sm font-medium', live ? 'text-turf' : 'text-gold')}
     >
       <Icon className="size-4" aria-hidden />
-      <span>{live ? `Connected, ball ${lastSeq}` : status === 'reconnecting' ? 'Reconnecting' : 'Connecting'}</span>
+      <span>{live ? `Connected, ball ${lastSeq}` : !online ? 'Offline' : offline || status === 'reconnecting' ? 'Reconnecting' : 'Connecting'}</span>
     </button>
   )
 }
@@ -204,7 +209,7 @@ export function EmptyState({ title, description, action }) {
 }
 
 export function MatchSelector({ onChange }) {
-  const { matches, matchRef, setMatchRef, detail } = useMatch()
+  const { matches, matchRef, setMatchRef, detail, offline } = useMatch()
   const [params, setParams] = useSearchParams()
   if (!matches.length) return null
   const pick = (v) => {
@@ -222,8 +227,8 @@ export function MatchSelector({ onChange }) {
       className="panel min-h-10 max-w-full min-w-0 truncate px-3 text-sm font-medium text-ink"
     >
       {matches.map((m) => (
-        <option key={m.id} value={m.slug} className="bg-panel">
-          {m.team_a_short} v {m.team_b_short}, {m.slug === 'demo' ? 'live demo' : STATUS[m.status].toLowerCase()}
+        <option key={m.id} value={m.slug} disabled={offline && !isSaved(localStorage, m.id)} className="bg-panel">
+          {m.team_a_short} v {m.team_b_short}, {m.slug === 'demo' ? (offline ? 'demo' : 'live demo') : offline && m.status === 'live' ? 'saved' : STATUS[m.status].toLowerCase()}
         </option>
       ))}
     </select>
@@ -274,6 +279,16 @@ export function DataTable({ head, rows, caption, empty = 'Nothing recorded yet.'
   )
 }
 
+/** Replaces an action that cannot work without the server. */
+export function OfflineNote({ children }) {
+  return (
+    <p className="flex items-center gap-2.5 text-[15px]">
+      <WifiOff className="size-4 shrink-0 text-gold" aria-hidden />
+      {children}
+    </p>
+  )
+}
+
 export function SignInPrompt({ children }) {
   const { pathname, search } = useLocation()
   return (
@@ -290,6 +305,8 @@ export function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
   const location = useLocation()
   if (loading) return <div className="stage relative z-10 pt-40"><LoadingState label="Checking your session" /></div>
+  if (!user && getToken() && !navigator.onLine)
+    return <PageFrame title="Profile"><div className="panel p-4"><OfflineNote>Your profile loads when you are back online. You are still signed in.</OfflineNote></div></PageFrame>
   if (!user) return <Navigate to="/auth" state={{ from: location.pathname }} replace />
   return children
 }

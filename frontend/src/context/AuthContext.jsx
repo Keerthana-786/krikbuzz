@@ -36,6 +36,8 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     refreshProfile()
+    window.addEventListener('online', refreshProfile)
+    return () => window.removeEventListener('online', refreshProfile)
   }, [refreshProfile])
 
   const login = useCallback(async (email, password) => {

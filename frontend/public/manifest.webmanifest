@@ -1,10 +1,23 @@
 {
-  "name": "BOUNDARYVERSE",
+  "id": "/",
+  "name": "BOUNDARYVERSE: Step Inside the Game",
   "short_name": "BOUNDARYVERSE",
-  "description": "Step Inside the Game.",
+  "description": "A 3D cricket stadium with live ball-by-ball play, predictions, fan chat and an AI that answers from the match record.",
+  "lang": "en",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0a0f0d",
   "theme_color": "#0a0f0d",
-  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+  "categories": ["sports", "entertainment"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Live match", "url": "/match/demo", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Ask the Match", "url": "/ask", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
 }

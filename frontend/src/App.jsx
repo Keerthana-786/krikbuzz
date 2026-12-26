@@ -4,6 +4,7 @@ import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { AuthProvider } from './context/AuthContext'
 import { GraphicsProvider, useGraphics } from './context/GraphicsContext'
 import { MatchProvider } from './context/MatchContext'
+import { AppLifecycle, OfflineBar } from './components/AppControls'
 import { Ground2D } from './components/Ground2D'
 import { Logo, Navbar } from './components/Navbar'
 import { Button, LoadingState, PageFrame, ProtectedRoute, usePage } from './components/UI'
@@ -16,7 +17,6 @@ const LiveMatchPage = page(() => import('./pages/LiveMatchPage'), 'LiveMatchPage
 const PredictionsPage = page(() => import('./pages/PredictionsPage'), 'PredictionsPage')
 const LeaderboardPage = page(() => import('./pages/LeaderboardPage'), 'LeaderboardPage')
 const AnalyticsPage = page(() => import('./pages/AnalyticsPage'), 'AnalyticsPage')
-const CricketCinemaPage = page(() => import('./pages/CricketCinemaPage'), 'CricketCinemaPage')
 const FanChatPage = page(() => import('./pages/FanChatPage'), 'FanChatPage')
 const AskMatchPage = page(() => import('./pages/AskMatchPage'), 'AskMatchPage')
 const AuthPage = page(() => import('./pages/AuthPage'), 'AuthPage')
@@ -68,17 +68,34 @@ function Curtain({ up }) {
   )
 }
 
+/** The 3D files may be missing (offline before they were saved) or fail to start: use the 2D ground. */
+class WorldBoundary extends Component {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(error) {
+    console.warn('3D view unavailable:', error.message)
+    this.props.onFail()
+  }
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
+}
+
 function Ground({ onReady }) {
-  const { config } = useGraphics()
+  const { config, webglFailed } = useGraphics()
   useEffect(() => {
     if (!config.use3D) onReady()
   }, [config.use3D, onReady])
   if (!config.use3D) return <Ground2D />
   return (
     <div className="fixed inset-0 bg-night" aria-hidden>
-      <Suspense fallback={null}>
-        <World onReady={onReady} />
-      </Suspense>
+      <WorldBoundary onFail={webglFailed}>
+        <Suspense fallback={null}>
+          <World onReady={onReady} />
+        </Suspense>
+      </WorldBoundary>
     </div>
   )
 }
@@ -88,7 +105,8 @@ function Pages() {
   const immersive = useWorld((s) => s.immersive)
   return (
     <>
-      {!immersive && <Navbar />}
+      <AppLifecycle />
+      {immersive ? <OfflineBar className="fixed inset-x-0 top-0 z-40" /> : <Navbar />}
       <main id="main" tabIndex={-1} className="pointer-events-none outline-none">
         <PageBoundary key={location.pathname}>
           <Suspense fallback={<div className="relative z-10 pt-[45svh]"><LoadingState /></div>}>
@@ -99,7 +117,6 @@ function Pages() {
               <Route path="/predictions" element={<PredictionsPage />} />
               <Route path="/leaderboard" element={<LeaderboardPage />} />
               <Route path="/analytics" element={<AnalyticsPage />} />
-              <Route path="/cinema" element={<CricketCinemaPage />} />
               <Route path="/chat" element={<FanChatPage />} />
               <Route path="/ask" element={<AskMatchPage />} />
               <Route path="/auth" element={<AuthPage />} />

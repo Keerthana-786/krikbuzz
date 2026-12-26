@@ -3,7 +3,7 @@ import { Send, ShieldCheck } from 'lucide-react'
 import { api, formatTime, getToken } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import { useMatch, useMatchEvent } from '../context/MatchContext'
-import { Button, ConnectionPill, EmptyState, ErrorBanner, LoadingState, MatchSelector, PageFrame, SignInPrompt, cx, useMatchParam, usePage } from '../components/UI'
+import { Button, ConnectionPill, EmptyState, ErrorBanner, LoadingState, MatchSelector, PageFrame, SignInPrompt, cx, useMatchParam, usePage, OfflineNote } from '../components/UI'
 import { world } from '../world/worldStore'
 
 const LIMIT = 300
@@ -15,7 +15,7 @@ export function FanChatPage() {
   usePage('chat', 'Fan chat')
   useMatchParam()
   const { user } = useAuth()
-  const { detail, send, status } = useMatch()
+  const { detail, send, status, offline } = useMatch()
   const [messages, setMessages] = useState(null)
   const [error, setError] = useState('')
   const [text, setText] = useState('')
@@ -43,7 +43,7 @@ export function FanChatPage() {
   // Chat is not replayed by the socket, so fetch what was missed after a reconnection
   const was = useRef(status)
   useEffect(() => {
-    if (was.current === 'reconnecting' && status === 'live' && matchId) load()
+    if (['reconnecting', 'offline'].includes(was.current) && status === 'live' && matchId) load()
     was.current = status
   }, [status]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -83,7 +83,7 @@ export function FanChatPage() {
   const submit = async (e) => {
     e.preventDefault()
     const body = text.trim()
-    if (!body || pending) return
+    if (!body || pending || !matchId) return
     pinned.current = true
     setNotice(null)
     setPending(body)
@@ -101,7 +101,7 @@ export function FanChatPage() {
 
   return (
     <PageFrame title="Fan chat" lead="Your message goes up on a placard in the stand." actions={<><MatchSelector /><ConnectionPill /></>}>
-      {error && <ErrorBanner message={error} onRetry={load} />}
+      {error && !offline && <ErrorBanner message={error} onRetry={load} />}
       <section className="panel flex h-[62svh] min-h-80 flex-col overflow-hidden" aria-label="Chat">
         <p className="flex items-center gap-2 border-b border-line px-4 py-2.5 text-[15px] text-muted">
           <ShieldCheck className="size-4 text-turf" aria-hidden />
@@ -115,7 +115,8 @@ export function FanChatPage() {
           onScroll={(e) => (pinned.current = e.target.scrollHeight - e.target.scrollTop - e.target.clientHeight < 60)}
           className="flex-1 space-y-3 overflow-y-auto overscroll-contain p-4"
         >
-          {!messages && !error && <LoadingState label="Finding your seat" />}
+          {!messages && !error && !offline && <LoadingState label="Finding your seat" />}
+          {!messages && offline && <EmptyState title="The stands are out of reach" description="Messages load when you are back online." />}
           {messages?.length === 0 && !pending && <EmptyState title="Quiet in the stands" description="Say something about the match." />}
           {messages?.map((m) => {
             const mine = m.username === user?.username
@@ -143,14 +144,16 @@ export function FanChatPage() {
           )}
         </div>
         <div className="border-t border-line p-3">
-          {!user ? (
+          {offline ? (
+            <OfflineNote>Chat needs a connection. Your draft stays here until you are back online.</OfflineNote>
+          ) : !user ? (
             <SignInPrompt>Sign in to join the chat.</SignInPrompt>
           ) : (
             <form onSubmit={submit}>
               <div className="flex gap-2">
                 <label htmlFor="msg" className="sr-only">Message</label>
                 <input id="msg" value={text} onChange={(e) => setText(e.target.value)} maxLength={LIMIT} autoComplete="off" placeholder="Message the stand" className="field" />
-                <Button type="submit" kind="gold" disabled={!text.trim() || Boolean(pending) || !left}>
+                <Button type="submit" kind="gold" disabled={!text.trim() || Boolean(pending) || !left || !matchId}>
                   <Send className="size-4" aria-hidden /> Send
                 </Button>
               </div>

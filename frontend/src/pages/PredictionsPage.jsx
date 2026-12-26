@@ -4,7 +4,7 @@ import { Check, Lock } from 'lucide-react'
 import { api } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import { useMatch, useMatchEvent } from '../context/MatchContext'
-import { Button, DataTable, ErrorBanner, LoadingState, MatchSelector, PageFrame, Section, SignInPrompt, cx, useMatchParam, usePage } from '../components/UI'
+import { Button, DataTable, ErrorBanner, LoadingState, MatchSelector, PageFrame, Section, SignInPrompt, cx, useMatchParam, usePage, OfflineNote } from '../components/UI'
 import { world } from '../world/worldStore'
 
 const CHOICES = [
@@ -17,7 +17,7 @@ export function PredictionsPage() {
   usePage('predictions', 'Predictions')
   useMatchParam()
   const { user } = useAuth()
-  const { detail, balls, loading, error: matchError, reload } = useMatch()
+  const { detail, balls, loading, error: matchError, reload, offline } = useMatch()
   const [mine, setMine] = useState([])
   const [picked, setPicked] = useState(null) // over chosen by hand; otherwise follow the next open one
   const [choice, setChoice] = useState('6-10')
@@ -30,14 +30,14 @@ export function PredictionsPage() {
     try {
       setMine(await api.myPredictions(matchId))
     } catch (e) {
-      setFeedback({ ok: false, text: e.message })
+      if (navigator.onLine) setFeedback({ ok: false, text: e.message })
     }
-  }, [user, matchId])
+  }, [user, matchId, offline]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => void refresh(), [refresh])
   useEffect(() => {
     setPicked(null)
     setFeedback(null)
-  }, [matchId, detail?.current_innings])
+  }, [matchId, detail?.current_innings, offline])
   useMatchEvent((e) => {
     if (e.type === 'over_complete' || e.type === 'innings_transition') refresh()
   })
@@ -52,7 +52,7 @@ export function PredictionsPage() {
   const over = picked ?? nextOpen ?? Math.min(started + 1, limit)
   const locked = isLocked(over)
   const placed = existing(over)
-  const fixed = locked || Boolean(placed)
+  const fixed = locked || Boolean(placed) || offline
   const shown = placed ? placed.choice : choice
 
   // The three plinths in the stadium are the same control as the buttons below
@@ -88,7 +88,7 @@ export function PredictionsPage() {
         <form onSubmit={submit}>
           <Section
             title={`${detail.batting_team}, innings ${innings}`}
-            aside={<span className="text-[15px] text-muted">{done ? 'Match finished, all overs locked' : started ? `Over ${started} in play` : 'Over 1 is open'}</span>}
+            aside={<span className="text-[15px] text-muted">{done ? 'Match finished, all overs locked' : offline ? 'Saved score' : started ? `Over ${started} in play` : 'Over 1 is open'}</span>}
           >
             <fieldset>
               <legend className="mb-2 font-medium">Over</legend>
@@ -144,14 +144,15 @@ export function PredictionsPage() {
               <p role="status" className={cx('min-w-0 flex-1 text-[15px]', feedback && !feedback.ok ? 'text-wicket' : 'text-muted')}>
                 {feedback ? feedback.text : placed ? `You picked ${placed.choice} for this over. Picks cannot be changed.` : locked ? 'This over is locked.' : 'Locks when the first ball of the over is bowled.'}
               </p>
-              {user && (
+              {user && !offline && (
                 <Button type="submit" kind="gold" disabled={fixed || busy}>
                   {placed ? <Check className="size-4" aria-hidden /> : locked ? <Lock className="size-4" aria-hidden /> : null}
                   {busy ? 'Locking in' : placed ? 'Locked in' : locked ? 'Over locked' : 'Lock in prediction'}
                 </Button>
               )}
             </div>
-            {!user && <div className="mt-4 border-t border-line pt-4"><SignInPrompt>Sign in to lock in a prediction.</SignInPrompt></div>}
+            {offline && <div className="mt-4 border-t border-line pt-4"><OfflineNote>Predictions need a connection. They open again when you are back online.</OfflineNote></div>}
+            {!user && !offline && <div className="mt-4 border-t border-line pt-4"><SignInPrompt>Sign in to lock in a prediction.</SignInPrompt></div>}
           </Section>
         </form>
       )}

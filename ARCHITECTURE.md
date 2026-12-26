@@ -2,10 +2,10 @@
 
 ```
 Browser                                             FastAPI, one worker
- pages (HTML panels) ──┐                             ├─ REST: auth, matches, predictions, chat, ask, videos
+ pages (HTML panels) ──┐                             ├─ REST: auth, matches, predictions, chat, ask, push
  MatchContext ─────────┼── REST snapshot ──────────► ├─ /ws: replay from DB, then live events
  one WebSocket ────────┘◄─ ball, score, chat, AI ─── ├─ simulator: one ball every 2.5 s
- worldStore ► one persistent 3D canvas               └─► PostgreSQL, Gemini, YouTube Data API
+ worldStore ► one persistent 3D canvas               └─► PostgreSQL, Gemini, browser push services
 ```
 
 ## Rules the design protects
@@ -48,11 +48,42 @@ The ground is modelled in metres. All geometry and textures are generated in cod
 - **`sim.py`** bowls to a deadline of `SIM_INTERVAL_SECONDS`, under a per-match lock with `SELECT ... FOR UPDATE`. A failed step is retried. Overs settle predictions when complete. The demo runs match after match; `demo_matches` maps the slug `demo` to the current one, and only the last three cycles are listed.
 - **`main.py`** holds the routes. Predictions take the same lock as the simulator, so an over cannot start between the check and the insert. An over that is never bowled is reported as `not_bowled`.
 - **`ai.py`** wraps Gemini with a timeout, backoff on 429 and 5xx, and a non-AI path for every caller. Prompts carry compact JSON of recorded data and forbid details that are not recorded.
-- **`youtube.py`** calls the Data API or serves the manual list, cached for six hours.
+- **`push.py`** sends wicket alerts, described below.
 
 Socket events: `ball`, `score`, `over_complete`, `innings_transition`, `match_rollover`, `ai_commentary`, `ball_ai_commentary`, `chat`, `chat_error`, `ping`, `pong`.
 
-Tables: `users`, `teams`, `players`, `matches`, `demo_matches`, `innings`, `balls` (unique `match_id, seq`), `over_commentaries`, `predictions` (unique per user, match, innings, over), `chat_messages`.
+Tables: `users`, `teams`, `players`, `matches`, `demo_matches`, `innings`, `balls` (unique `match_id, seq`), `over_commentaries`, `predictions` (unique per user, match, innings, over), `chat_messages`, `push_subscriptions` (unique endpoint, optional user), `wicket_events` (unique `match_id, seq`).
+
+## Wicket alerts
+
+```
+bowl() ─ one transaction ─► balls + wicket_events ─► dispatcher ─ claims, encrypts, signs ─► push service ─► sw.js
+```
+
+- **An alert exists exactly when the wicket does.** `bowl()` writes the event in the same transaction as the ball, for the demo match only.
+- **One alert per wicket per browser**, enforced four times: the event is unique per match and ball; each subscription is claimed with an atomic `UPDATE` before anything is sent, so a restart or second worker finds nothing left to claim; retries carry the same push `Topic`; and the notification `tag` replaces rather than repeats. The trade-off is that a crash in the instant between claiming and sending loses that alert instead of repeating it.
+- **No old news.** Events older than two minutes are skipped after a restart, and new subscriptions start after the latest wicket.
+- Addresses the push service reports as gone (404 or 410) are deleted. Timeouts, 429 and 5xx are retried twice.
+- Subscription addresses come from the browser, so the server only accepts HTTPS addresses of the Google, Mozilla, Microsoft and Apple push services. Otherwise it could be told to call internal hosts.
+
+## Offline
+
+Two stores with separate jobs:
+
+| Store | Holds | Written by |
+| --- | --- | --- |
+| Cache Storage, one cache per build | App shell: HTML, scripts, styles, fonts, icons (about 650 kB) | `sw/sw.js`, file list added by `vite.config.js` |
+| `localStorage`, `boundaryverse_saved_*` | Last three matches: score, innings, player figures, balls, and the sync time | `lib/offlineStore.js`, called by `MatchContext` |
+
+- **The service worker never handles `/api` or `/ws`.** Match data is saved by the page with its time, so stale data cannot arrive looking like a fresh response, and no private response is ever cached. Saved records contain public match data only.
+- **One flag, `offline`,** in `MatchContext` is true when the device has no connection, the server does not answer, or the socket has been reconnecting for six seconds. It drives the notice, replaces every "Live" label, changes the stadium screens and disables actions. `apiFetch` also refuses to send anything but reads while offline.
+- **The saved score always matches its scorecard.** Saves happen every five seconds from a whole match response, and balls newer than it are left out.
+- Pages are requested from the network first, with a four second limit. Hashed assets are served from the cache. A new version takes over once all tabs of the old one are closed, so an open page never loses its files.
+- The 3D engine is not in the initial download. Devices that use 3D save it on their first visit and keep the stadium offline; on others the 2D ground is shown.
+
+## Voice
+
+`hooks/useSpeech.js` wraps the browser's Web Speech API. Recognition only fills in the question box; sending is a separate, deliberate step through the same `ask()` and `/api/matches/{id}/ask` as typing, so grounding, rate limits and fallback are identical. Read-aloud speaks the answer sentence by sentence and turns "148/3" into "148 for 3".
 
 ## Security
 

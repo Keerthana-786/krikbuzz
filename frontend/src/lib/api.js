@@ -39,18 +39,24 @@ export class ApiError extends Error {
   }
 }
 
+/** Reads give up after this long, so a dead connection falls back to the saved score. */
+const READ_TIMEOUT = 12000
+
 export async function apiFetch(path, { method = 'GET', body, token, auth = true } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   const activeToken = token ?? (auth ? getToken() : null)
   if (activeToken) {
     headers.Authorization = `Bearer ${activeToken}`
   }
+  // Nothing is queued: an over would have locked, or a chat moved on, by the time it was sent
+  if (method !== 'GET' && !navigator.onLine) throw new ApiError('You are offline. Try again when you are connected.', 0)
   let res
   try {
     res = await fetch(`${API_BASE}${path}`, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: method === 'GET' ? AbortSignal.timeout?.(READ_TIMEOUT) : undefined,
     })
   } catch {
     throw new ApiError('Cannot reach the match server. Check your connection and try again.', 0)
@@ -80,8 +86,6 @@ export const api = {
   me: () => apiFetch('/api/auth/me'),
   matches: () => apiFetch('/api/matches', { auth: false }),
   match: (id) => apiFetch(`/api/matches/${id}`, { auth: false }),
-  videos: (category = 'featured', limit = 12) =>
-    apiFetch(`/api/videos?category=${encodeURIComponent(category)}&limit=${limit}`, { auth: false }),
   balls: (id, since = 0) => apiFetch(`/api/matches/${id}/balls?since=${since}`, { auth: false }),
   myPredictions: (id) => apiFetch(`/api/matches/${id}/predictions`),
   predict: (id, payload) => apiFetch(`/api/matches/${id}/predictions`, { method: 'POST', body: payload }),
@@ -90,6 +94,9 @@ export const api = {
   chatHistory: (id) => apiFetch(`/api/matches/${id}/chat`, { auth: false }),
   sendChat: (id, text) => apiFetch(`/api/matches/${id}/chat`, { method: 'POST', body: { text } }),
   ask: (id, question) => apiFetch(`/api/matches/${id}/ask`, { method: 'POST', body: { question } }),
+  pushConfig: () => apiFetch('/api/push/config', { auth: false }),
+  pushSubscribe: (sub) => apiFetch('/api/push/subscribe', { method: 'POST', body: sub }),
+  pushUnsubscribe: (endpoint) => apiFetch('/api/push/unsubscribe', { method: 'POST', body: { endpoint }, auth: false }),
   simulate: (id) => apiFetch(`/api/matches/${id}/simulate`, { method: 'POST' }),
   pause: (id) => apiFetch(`/api/matches/${id}/pause`, { method: 'POST' }),
 }

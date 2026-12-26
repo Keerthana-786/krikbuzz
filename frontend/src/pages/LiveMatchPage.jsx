@@ -6,6 +6,7 @@ import { api } from '../lib/api'
 import { useAuth } from '../context/AuthContext'
 import { useGraphics } from '../context/GraphicsContext'
 import { useLiveDetail, useMatch } from '../context/MatchContext'
+import { WicketAlertButton } from '../components/AppControls'
 import { MomentBanner, ScoreBug, useThisOver } from '../components/Scoreboard'
 import { BallPill, Button, ConnectionPill, DataTable, EmptyState, ErrorBanner, LoadingState, MatchSelector, Tabs, cx, usePage } from '../components/UI'
 import { CAMERA_MODES } from '../world/cameras'
@@ -177,7 +178,7 @@ function Crease() {
 
 function AdminControls() {
   const { user } = useAuth()
-  const { detail, matchRef, reload, refreshDetail, setNotice } = useMatch()
+  const { detail, matchRef, reload, refreshDetail, setNotice, offline } = useMatch()
   const [busy, setBusy] = useState(false)
   if (user?.role !== 'admin' || (detail.status === 'completed' && matchRef !== 'demo')) return null
   const act = async () => {
@@ -195,7 +196,7 @@ function AdminControls() {
     }
   }
   return (
-    <Button size="sm" className="!bg-panel/90" disabled={busy} onClick={act}>
+    <Button size="sm" className="!bg-panel/90" disabled={busy || offline} onClick={act}>
       {detail.simulating ? <Pause className="size-4" aria-hidden /> : <Play className="size-4" aria-hidden />}
       {detail.simulating ? 'Pause simulator' : 'Start simulator'}
     </Button>
@@ -295,6 +296,7 @@ export function LiveMatchPage() {
         <div className="absolute inset-x-3 top-[calc(var(--nav)+.6rem)] flex flex-wrap items-center gap-2 sm:inset-x-6 lg:inset-x-8">
           <MatchSelector onChange={(slug) => navigate(`/match/${slug}`)} />
           <ConnectionPill />
+          <WicketAlertButton />
           <AdminControls />
         </div>
       )}

@@ -15,8 +15,9 @@ os.environ.update(
     ADMIN_PASSWORD="AdminPassword123!",
     GEMINI_API_KEY="",
     GEMINI_MODEL="",
-    YOUTUBE_API_KEY="",
-    YOUTUBE_VIDEO_URLS="",
+    VAPID_PUBLIC_KEY="",
+    VAPID_PRIVATE_KEY="",
+    VAPID_SUBJECT="",
     SIM_INTERVAL_SECONDS="0.05",
     DEMO_AUTOSTART="0",
 )

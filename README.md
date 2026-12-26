@@ -10,14 +10,15 @@ All matches are simulated and labelled as such. The 3D scene only displays what 
 
 | Page | What it does |
 | --- | --- |
-| Home `/` | Fly-through of the ground as you scroll: live score, matches, big moments, featured players, videos |
+| Home `/` | Fly-through of the ground as you scroll: live score, matches, big moments, featured players, alerts and install |
 | Live `/match/demo` | Six cameras with orbit, zoom and pan, full-stadium mode, scoreboard, ball-by-ball feed with AI commentary, scorecard, overs, admin start/pause |
 | Predictions | Pick 0-5, 6-10 or 11+ on 3D plinths or buttons. 10 points for the right range, 3 for the next one |
 | Leaderboard | 3D podium, per match or all time |
 | Analytics | 3D bars per over, score progression, innings comparison, partnerships, and tables of every figure |
 | Fan chat | Live chat; the latest messages appear on placards in the stand |
-| Ask the Match | Questions answered only from the match record |
-| Cricket Cinema | YouTube videos by category in the official player |
+| Ask the Match | Typed or spoken questions, answered only from the match record, optionally read aloud |
+
+Three extras work across the app: **push notifications for wickets**, an **installable app with an offline scorecard**, and **voice questions**. Each has a section below.
 
 ## Run it locally
 
@@ -57,7 +58,7 @@ Backend (`backend/.env`, see `backend/.env.example`):
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Admin account created on first start |
 | `CORS_ORIGINS` | Comma-separated frontend origins |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional. Without them, AI features fall back (see below) |
-| `YOUTUBE_API_KEY`, `YOUTUBE_VIDEO_URLS` | Optional, see Cricket Cinema |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Wicket alerts. Without all three, alerts are off |
 | `SIM_INTERVAL_SECONDS` | Seconds per ball, default 2.5, capped at 2.9 |
 | `DEMO_AUTOSTART`, `DEMO_BREAK_SECONDS` | Start the demo with the server (1), pause between matches (15) |
 | `CHAT_RATE_LIMIT_MAX`, `CHAT_RATE_LIMIT_WINDOW` | 5 messages per 10 seconds per user |
@@ -65,14 +66,53 @@ Backend (`backend/.env`, see `backend/.env.example`):
 
 Frontend (`frontend/.env`): `VITE_API_URL` and `VITE_WS_URL`. Leave both empty locally; Vite proxies to port 8000.
 
-## Cricket Cinema
+## Wicket alerts
 
-Set one of these on the backend. Keys never reach the browser.
+Alerts use standard Web Push. Create a key pair once per deployment:
 
-- **`YOUTUBE_API_KEY`**: a YouTube Data API v3 key. Featured, highlights, news and stadium videos come from the uploads of verified official channels; coaching and analysis use search. Results are cached for six hours to stay inside the free daily quota.
-- **`YOUTUBE_VIDEO_URLS`**: your own list, for example `highlights|https://www.youtube.com/watch?v=VIDEO_ID,batting|https://youtu.be/VIDEO_ID`.
+```bash
+cd backend && python -m app.push
+```
 
-With neither, the page offers links to official channels and a box to play any YouTube link. Videos use the official IFrame player on `youtube-nocookie.com`, never autoplay, and show a "Watch on YouTube" link when the owner has disabled embedding.
+Put the three printed lines in `backend/.env` (or the Render environment), replace the address in `VAPID_SUBJECT` with a real contact (`mailto:` or `https://`), and restart the backend. The private key stays on the backend; browsers only ever get the public one. If you change the keys later, browsers renew their subscription the next time the app is opened.
+
+Turn alerts on with the bell on the live page or in Settings. The browser asks for permission only after that click. Each wicket in the live demo match sends one notification with the player, team, score, over and match, and a click opens that match. No other delivery sends anything. The demo runs all day, so expect a wicket every minute or so while alerts are on.
+
+| Browser | Alerts |
+| --- | --- |
+| Chrome, Edge, Firefox on desktop and Android | Yes |
+| Safari on macOS 13 or later | Yes |
+| iPhone and iPad, iOS 16.4 or later | Only after adding the app to the Home Screen |
+
+Push and offline mode need HTTPS. `localhost` is exempt, a phone opening `http://192.168...` is not.
+
+## Install and use offline
+
+- **Chrome or Edge, desktop and Android:** Settings, then Install BOUNDARYVERSE.
+- **iPhone and iPad:** in Safari, Share, then Add to Home Screen.
+- **Safari on Mac (Sonoma or later):** File, then Add to Dock.
+
+Without a connection the app still opens and shows the last score, scorecard, player figures and ball-by-ball feed, under the notice "Offline – Showing last synchronized score." with the time of the last sync. Nothing is labelled live until the server answers again; then everything refreshes by itself. The three most recently opened matches are kept.
+
+Predictions, chat and questions are switched off while offline. Nothing is queued, because an over would already have locked by the time it was sent.
+
+Offline mode is part of the production build. To try it locally:
+
+```bash
+cd frontend && npm run build && npm run preview
+```
+
+## Voice questions
+
+On Ask the Match, press the microphone and speak. Your words appear in the question box, where you can edit them before pressing Ask. They go to the same endpoint as typed questions. The speaker button reads answers aloud; it starts muted.
+
+| Browser | Speaking a question | Reading aloud |
+| --- | --- | --- |
+| Chrome, Edge | Yes | Yes |
+| Safari on macOS and iOS | Yes, with Siri or Dictation enabled | Yes |
+| Firefox and others without the Web Speech API | No, the page says so and typing works as usual | Yes |
+
+Speech is turned into text by the browser, and some browsers, including Chrome, send the audio to their own service to do it. BOUNDARYVERSE never receives audio.
 
 ## How AI is used
 
@@ -100,7 +140,8 @@ Interactive docs are at `/docs` on the backend. `{id}` is a match number or `dem
 | GET, POST | `/api/matches/{id}/chat` | Read public, write user | History; send a message |
 | POST | `/api/matches/{id}/ask` | User | `{question}` |
 | POST | `/api/matches/{id}/simulate`, `/pause` | Admin | Control the simulator |
-| GET | `/api/videos?category=` | Public | Cricket Cinema videos |
+| GET | `/api/push/config` | Public | Whether alerts are on, and the public key |
+| POST | `/api/push/subscribe`, `/api/push/unsubscribe` | Public, linked to the user if signed in | Wicket alert subscriptions |
 | WS | `/ws?matchId=&since=` | Public, chat needs a token | Replay, then live events |
 
 ## Tests
@@ -113,11 +154,11 @@ cd backend && python -m pytest
 cd frontend && npm test && npm run build
 ```
 
-Backend tests always use a temporary SQLite file and refuse to run against anything else, so they cannot touch your development database. Frontend tests cover the choreography: outcomes match the recorded delivery, bursts after a reconnection are handled, and fielders stay inside the rope.
+Backend tests always use a temporary SQLite file and refuse to run against anything else, so they cannot touch your development database. Frontend tests cover the choreography: outcomes match the recorded delivery, bursts after a reconnection are handled, and fielders stay inside the rope. They also cover the saved scorecards and the speech text. Push tests run the real encryption and signing against a stand-in push service.
 
 ## Deploy
 
-**Backend and PostgreSQL on Render.** Push to GitHub and create a Blueprint from `render.yaml`. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ORIGINS` (your Vercel URL) and any Gemini or YouTube values. Keep one worker; `ARCHITECTURE.md` explains why.
+**Backend and PostgreSQL on Render.** Push to GitHub and create a Blueprint from `render.yaml`. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ORIGINS` (your Vercel URL) and any Gemini and VAPID values. Keep one worker; `ARCHITECTURE.md` explains why.
 
 **Frontend on Vercel.** Import the repository with root directory `frontend`. Build `npm run build`, output `dist`. Set `VITE_API_URL=https://your-backend.onrender.com` and `VITE_WS_URL=wss://your-backend.onrender.com`.
 

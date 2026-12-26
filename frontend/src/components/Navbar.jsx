@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
-import { BarChart3, Film, Home, LogIn, LogOut, Menu, MessageSquare, SlidersHorizontal, Sparkles, Target, Trophy, Tv, UserRound, X } from 'lucide-react'
+import { BarChart3, Home, LogIn, LogOut, Menu, MessageSquare, SlidersHorizontal, Sparkles, Target, Trophy, Tv, UserRound, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { QUALITY_OPTIONS, useGraphics } from '../context/GraphicsContext'
 import { useMatch } from '../context/MatchContext'
+import { InstallApp, OfflineBar, WicketAlerts } from './AppControls'
 import { Button, cx } from './UI'
 
 const LINKS = [
@@ -14,7 +15,6 @@ const LINKS = [
   { to: '/leaderboard', label: 'Leaderboard', icon: Trophy },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/ask', label: 'Ask AI', icon: Sparkles },
-  { to: '/cinema', label: 'Cinema', icon: Film },
 ]
 
 export function Logo({ size = 30 }) {
@@ -43,7 +43,7 @@ function QualityPicker({ id }) {
         ))}
       </select>
       <p className="mt-1.5 text-sm text-muted">
-        {config.webgl ? 'Auto lowers detail if your device slows down.' : 'This browser has no WebGL, so the ground is drawn in 2D.'}
+        {config.webgl ? 'Auto lowers detail if your device slows down.' : '3D is not available right now, so the ground is drawn in 2D.'}
       </p>
     </div>
   )
@@ -104,7 +104,7 @@ export function Navbar() {
         Skip to content
       </a>
       <header className="fixed inset-x-0 top-0 z-40 h-[var(--nav)] border-b border-line bg-night/80 backdrop-blur-md">
-        <div className="flex h-full items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
+        <div className="flex h-[calc(var(--nav)-var(--bar))] items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
           <Link to="/" className="flex items-center gap-2.5" aria-label="BOUNDARYVERSE home">
             <Logo />
             <span className="font-display text-xl font-bold tracking-wide">BOUNDARYVERSE</span>
@@ -127,11 +127,13 @@ export function Navbar() {
           <div className="flex items-center gap-1.5">
             <Ticker />
             <div ref={settingsRef} className="relative">
-              <Button kind="bare" size="sm" className="!px-2.5" aria-label="Display settings" aria-expanded={menu === 'settings'} onClick={() => setMenu(menu === 'settings' ? '' : 'settings')}>
+              <Button kind="bare" size="sm" className="!px-2.5" aria-label="Settings" aria-expanded={menu === 'settings'} onClick={() => setMenu(menu === 'settings' ? '' : 'settings')}>
                 <SlidersHorizontal className="size-5" />
               </Button>
               {menu === 'settings' && (
-                <div className="panel absolute top-12 right-0 w-72 !bg-panel p-4 shadow-2xl">
+                <div className="panel absolute top-12 right-0 max-h-[calc(100svh-6rem)] w-80 max-w-[calc(100vw-1.5rem)] space-y-5 overflow-y-auto !bg-panel p-4 shadow-2xl">
+                  <WicketAlerts />
+                  <InstallApp />
                   <QualityPicker id="quality" />
                 </div>
               )}
@@ -152,6 +154,7 @@ export function Navbar() {
             )}
           </div>
         </div>
+        <OfflineBar />
       </header>
 
       <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-night/92 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden">

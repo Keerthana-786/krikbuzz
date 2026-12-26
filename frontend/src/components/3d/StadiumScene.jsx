@@ -291,7 +291,6 @@ function LedBoards({ still }) {
 
 function BigScreens() {
   const match = useWorld((s) => s.match)
-  const cinema = useWorld((s) => s.station === 'cinema')
   const { texture, ctx } = useMemo(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 1024
@@ -305,13 +304,13 @@ function BigScreens() {
   useEffect(() => {
     let timer
     const paint = (moment) => {
-      paintScreen(ctx, 1024, 576, { match, station: cinema ? 'cinema' : '', moment })
+      paintScreen(ctx, 1024, 576, { match, moment })
       texture.needsUpdate = true
     }
     paint()
     document.fonts?.load('700 100px "Barlow Condensed"').then(() => paint())
     const off = onMoment((play) => {
-      if (!['FOUR', 'SIX', 'WICKET'].includes(play.kind) || cinema) return
+      if (!['FOUR', 'SIX', 'WICKET'].includes(play.kind)) return
       paint(play.kind)
       clearTimeout(timer)
       timer = setTimeout(() => paint(), 1400)
@@ -320,7 +319,7 @@ function BigScreens() {
       off()
       clearTimeout(timer)
     }
-  }, [match, cinema, ctx, texture])
+  }, [match, ctx, texture])
 
   return [1, -1].map((s) => (
     <group key={s} position={[0, 45, s * 116]} rotation={[s * -0.12, s > 0 ? Math.PI : 0, 0, 'YXZ']}>

@@ -12,7 +12,7 @@ export function LeaderboardPage() {
   usePage('leaderboard', 'Leaderboard')
   useMatchParam()
   const { user } = useAuth()
-  const { detail } = useMatch()
+  const { detail, offline } = useMatch()
   const [scope, setScope] = useState('match')
   const [rows, setRows] = useState(null)
   const [error, setError] = useState('')
@@ -32,7 +32,7 @@ export function LeaderboardPage() {
     load()
     const t = setInterval(load, 30000) // new predictions by other fans; scored overs arrive by socket
     return () => clearInterval(t)
-  }, [load])
+  }, [load, offline])
   useMatchEvent((e) => {
     if (e.type === 'over_complete' || e.type === 'innings_transition') load()
   })
@@ -45,7 +45,8 @@ export function LeaderboardPage() {
     <PageFrame title="Leaderboard" lead="Points from over predictions, updated as each over is scored." actions={!all && <MatchSelector />}>
       <Section flush>
         <Tabs label="Leaderboard" className="border-b border-line px-1" value={scope} onChange={setScope} tabs={[['match', detail ? `${detail.team_a_short} v ${detail.team_b_short}` : 'This match'], ['all', 'All matches']]} />
-        {error && <div className="p-3"><ErrorBanner message={error} onRetry={load} /></div>}
+        {error && !rows && offline && <EmptyState title="Leaderboard unavailable offline" description="It loads when you are back online." />}
+        {error && !offline && <div className="p-3"><ErrorBanner message={error} onRetry={load} /></div>}
         {!rows && !error && <LoadingState label="Counting points" />}
         {rows?.length === 0 && (
           <EmptyState title="The podium is empty" description="Nobody has made a prediction here yet." action={<Button as={Link} kind="gold" to={`/predictions?matchId=${detail?.slug || 'demo'}`}>Make a prediction</Button>} />

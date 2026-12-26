@@ -9,12 +9,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import AfterValidator, BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
-from . import ai, logic, sim, youtube
-from .core import Session, admin, check_pw, current_user, decode_user, engine, get_db, hash_pw, token
-from .models import Ball, Base, ChatMessage, DemoMatch, Innings, Match, Player, Prediction, Team, User, iso_utc
+from . import ai, logic, push, sim
+from .core import Session, admin, check_pw, current_user, decode_user, engine, get_db, hash_pw, optional_user, token
+from .models import Ball, Base, ChatMessage, DemoMatch, Innings, Match, Player, Prediction, PushSubscription, Team, User, iso_utc
 
 TEAM_ROSTERS = {
     "Chennai Comets": (
@@ -255,7 +256,9 @@ async def lifespan(_):
     seed()
     if os.getenv("DEMO_AUTOSTART", "1") != "0":
         sim.start_demo()
+    alerts = asyncio.create_task(push.dispatcher())
     yield
+    alerts.cancel()
     for t in sim.tasks.values():
         t.cancel()
 
@@ -266,6 +269,7 @@ def _cors_origins() -> list[str]:
 
 
 app = FastAPI(title="BOUNDARYVERSE", version="2.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1000)  # scorecards shrink about tenfold for phones
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -315,6 +319,19 @@ class Chat(BaseModel):
 
 class Ask(BaseModel):
     question: UserText
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(pattern=r"^[A-Za-z0-9_-]{87}=?$")
+    auth: str = Field(pattern=r"^[A-Za-z0-9_-]{22}(==)?$")
+
+
+class PushEndpoint(BaseModel):
+    endpoint: str = Field(max_length=1000)
+
+
+class PushSubscribe(PushEndpoint):
+    keys: PushKeys
 
 
 def get_match(db, raw_id: int | str) -> Match:
@@ -401,9 +418,35 @@ def me(user: User = Depends(current_user), db=Depends(get_db)):
     }
 
 
-@app.get("/api/videos")
-async def videos(category: str = "featured", limit: Annotated[int, Query(ge=1, le=24)] = 12):
-    return await youtube.fetch_videos(category=category, max_results=limit)
+@app.get("/api/push/config")
+def push_config():
+    conf = push.config()
+    return {"enabled": bool(conf), "public_key": conf["public"] if conf else None}
+
+
+@app.post("/api/push/subscribe", status_code=201)
+def push_subscribe(body: PushSubscribe, request: Request, user: User | None = Depends(optional_user), db=Depends(get_db)):
+    if not push.config():
+        raise HTTPException(503, "Wicket alerts are not set up on this server")
+    if not push.valid_endpoint(body.endpoint):
+        raise HTTPException(422, "That is not a supported push service")
+    source = request.client.host if request.client else "?"
+    if not sim.check_rate_limit(("push", source), 60, 60)[0]:
+        raise HTTPException(429, "Too many requests. Try again in a minute.")
+    try:
+        push.save_subscription(db, body.endpoint, body.keys.p256dh, body.keys.auth, user.id if user else None)
+    except IntegrityError:  # the same browser subscribed in two tabs at once
+        db.rollback()
+        push.save_subscription(db, body.endpoint, body.keys.p256dh, body.keys.auth, user.id if user else None)
+    return {"status": "subscribed"}
+
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(body: PushEndpoint, db=Depends(get_db)):
+    """The endpoint is an unguessable address only that browser knows, so it is the credential."""
+    db.execute(delete(PushSubscription).where(PushSubscription.endpoint == body.endpoint))
+    db.commit()
+    return {"status": "unsubscribed"}
 
 
 @app.get("/api/matches")

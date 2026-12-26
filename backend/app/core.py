@@ -76,6 +76,11 @@ def current_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer), db
     return user
 
 
+def optional_user(cred: HTTPAuthorizationCredentials | None = Depends(bearer), db=Depends(get_db)):
+    """The signed-in user, or None. For endpoints that also serve guests."""
+    return decode_user(cred.credentials, db) if cred and cred.credentials else None
+
+
 def admin(user=Depends(current_user)):
     if user.role != "admin":
         raise HTTPException(403, "Admin only")

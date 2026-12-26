@@ -1,4 +1,4 @@
-"""Continuous demo, realtime recovery, rate limits, partnerships and the YouTube feed."""
+"""Continuous demo, realtime recovery, rate limits and partnerships."""
 import asyncio
 import os
 import time
@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import ai, sim, youtube
+from app import ai, sim
 from app.core import Session
 from app.main import app
 from app.models import DemoMatch, Match
@@ -35,8 +35,6 @@ def _until(check, timeout=8):
 @pytest.fixture(autouse=True)
 def _fresh_limits():
     sim.reset_rate_limits()
-    youtube._CACHE.clear()
-    youtube._locks.clear()
 
 
 # ---------------------------------------------------------------- simulator
@@ -230,69 +228,3 @@ def test_gemini_retries_then_gives_up():
         hits.clear()
         assert asyncio.run(ai.gemini("hi", retries=0)) is None and len(hits) == 1
         assert hits[0].url.query == b""  # the key travels in a header, never the URL
-
-
-# ---------------------------------------------------------------- YouTube
-
-@pytest.mark.parametrize(
-    "raw,expected",
-    [
-        ("https://www.youtube.com/watch?v=abcdefghijk", "abcdefghijk"),
-        ("https://www.youtube.com/watch?app=desktop&v=abcdefghijk&t=4", "abcdefghijk"),
-        ("https://youtu.be/abcdefghijk?si=x", "abcdefghijk"),
-        ("https://www.youtube.com/live/abcdefghijk", "abcdefghijk"),
-        ("abcdefghijk", "abcdefghijk"),
-        ("https://www.youtube.com/watch?v=abcdefghijkl", None),
-        ("https://example.com/watch?v=abcdefghijk", None),
-        ("", None),
-    ],
-)
-def test_video_id_parsing(raw, expected):
-    assert youtube.extract_video_id(raw) == expected
-
-
-def _youtube_transport(calls, fail=False):
-    def handler(req):
-        path = req.url.path.rsplit("/", 1)[-1]
-        calls.append(path)
-        if fail:
-            return httpx.Response(403, json={"error": "quota"})
-        if path == "channels":
-            return httpx.Response(200, json={"items": [{"contentDetails": {"relatedPlaylists": {"uploads": "UU" + req.url.params["forHandle"][1:]}}}]})
-        if path == "playlistItems":
-            pid = req.url.params["playlistId"]
-            return httpx.Response(200, json={"items": [{"contentDetails": {"videoId": f"{pid}-{i}"}} for i in "ab"]})
-        items = [
-            {
-                "id": v,
-                "snippet": {"title": f"Highlights {v}", "channelTitle": "Official", "publishedAt": f"2026-01-0{n + 1}"},
-                "status": {"embeddable": v.endswith("a"), "privacyStatus": "public"},
-            }
-            for n, v in enumerate(req.url.params["id"].split(","))
-        ]
-        return httpx.Response(200, json={"items": items})
-
-    real = httpx.AsyncClient
-    return patch.object(youtube.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-
-
-def test_api_feed_uses_official_uploads_filters_unembeddable_and_caches():
-    calls = []
-    with patch.dict(os.environ, {"YOUTUBE_API_KEY": "secret-key", "YOUTUBE_VIDEO_URLS": ""}), _youtube_transport(calls), TestClient(app) as c:
-        r = c.get("/api/videos?category=highlights")
-        v = r.json()
-        assert v["mode"] == "api" and len(v["videos"]) == len(youtube.OFFICIAL_CHANNELS)
-        assert all(x["official"] and x["id"].endswith("a") for x in v["videos"])
-        assert "secret-key" not in r.text and "search" not in calls  # search costs 100x more quota
-        n = len(calls)
-        c.get("/api/videos?category=featured")
-        assert len(calls) == n
-
-
-def test_api_failure_falls_back_to_curated_links():
-    calls = []
-    env = {"YOUTUBE_API_KEY": "secret-key", "YOUTUBE_VIDEO_URLS": "batting|https://youtu.be/abcdefghijk"}
-    with patch.dict(os.environ, env), _youtube_transport(calls, fail=True), TestClient(app) as c:
-        v = c.get("/api/videos?category=batting").json()
-        assert v["mode"] == "manual_fallback" and v["videos"][0]["id"] == "abcdefghijk" and v["error"]
-        assert c.get("/api/videos?category=bowling").json()["videos"] == []

@@ -144,7 +144,7 @@ export function labelTexture(lines, { w = 512, h = 256, bg = null } = {}) {
   })
 }
 
-export function paintScreen(ctx, w, h, { match, station, moment }) {
+export function paintScreen(ctx, w, h, { match, moment }) {
   ctx.fillStyle = '#08100d'
   ctx.fillRect(0, 0, w, h)
   ctx.fillStyle = '#d9a941'
@@ -155,18 +155,13 @@ export function paintScreen(ctx, w, h, { match, station, moment }) {
     drawText(ctx, moment, w / 2, h / 2 + 14, { size: 300, weight: 700, color: moment === 'WICKET' ? '#fff3ea' : '#14110a', maxWidth: w - 60 })
     return
   }
-  if (station === 'cinema') {
-    drawText(ctx, 'CRICKET CINEMA', w / 2, h * 0.45, { size: 150, weight: 700, maxWidth: w - 80, spacing: '6px' })
-    drawText(ctx, 'NOW SHOWING BELOW', w / 2, h * 0.72, { size: 48, color: '#d9a941', spacing: '6px' })
-    return
-  }
   if (!match) {
     drawText(ctx, 'BOUNDARYVERSE', w / 2, h / 2, { size: 140, weight: 700, color: '#e2b553', maxWidth: w - 80 })
     return
   }
   const s = match.score
   drawText(ctx, `${match.team_a_short} v ${match.team_b_short}`, 40, 70, { size: 58, align: 'left', color: '#a9b0a6' })
-  drawText(ctx, match.status === 'live' ? `INNINGS ${match.current_innings}` : match.status === 'completed' ? 'RESULT' : 'UPCOMING', w - 40, 70, { size: 48, align: 'right', color: '#d9a941' })
+  drawText(ctx, match.saved && match.status === 'live' ? 'SAVED SCORE' : match.status === 'live' ? `INNINGS ${match.current_innings}` : match.status === 'completed' ? 'RESULT' : 'UPCOMING', w - 40, 70, { size: 48, align: 'right', color: '#d9a941' })
   drawText(ctx, match.batting_team.toUpperCase(), 40, 165, { size: 66, align: 'left', maxWidth: w - 80 })
   drawText(ctx, `${s.runs}/${s.wickets}`, 40, 305, { size: 220, weight: 700, align: 'left' })
   drawText(ctx, `${s.overs}`, w - 40, 280, { size: 110, align: 'right' })

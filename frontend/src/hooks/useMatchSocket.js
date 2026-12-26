@@ -9,7 +9,7 @@ import { buildWsUrl } from '../lib/api'
  * `matchId` stays null until the REST snapshot has loaded; `startSeq` is that snapshot's last ball.
  */
 export function useMatchSocket(matchId, startSeq, onEvent) {
-  const [status, setStatus] = useState('connecting') // connecting | live | reconnecting
+  const [status, setStatus] = useState('connecting') // connecting | live | reconnecting | offline
   const [lastSeq, setLastSeq] = useState(0)
   const socketRef = useRef(null)
   const reconnectRef = useRef(() => {})
@@ -26,6 +26,7 @@ export function useMatchSocket(matchId, startSeq, onEvent) {
 
     const connect = () => {
       clearTimeout(timer)
+      if (!navigator.onLine) return setStatus('offline') // the `online` event starts it again
       setStatus(attempts ? 'reconnecting' : 'connecting')
       const ws = new WebSocket(buildWsUrl(matchId, seq))
       socketRef.current = ws
@@ -62,6 +63,14 @@ export function useMatchSocket(matchId, startSeq, onEvent) {
       connect()
       old?.close()
     }
+    // A dead connection can look open for minutes; stop it so nothing on screen still claims to be live
+    const goOffline = () => {
+      clearTimeout(timer)
+      const old = socketRef.current
+      socketRef.current = null
+      setStatus('offline')
+      old?.close()
+    }
     // Phones suspend sockets in the background: catch up as soon as the page is visible again
     const onVisible = () => {
       if (document.visibilityState === 'visible' && socketRef.current?.readyState !== WebSocket.OPEN) reconnect()
@@ -69,11 +78,13 @@ export function useMatchSocket(matchId, startSeq, onEvent) {
     reconnectRef.current = reconnect
     connect()
     window.addEventListener('online', reconnect)
+    window.addEventListener('offline', goOffline)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       closed = true
       clearTimeout(timer)
       window.removeEventListener('online', reconnect)
+      window.removeEventListener('offline', goOffline)
       document.removeEventListener('visibilitychange', onVisible)
       const ws = socketRef.current
       socketRef.current = null

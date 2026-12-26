@@ -7,7 +7,7 @@ import time
 from collections import defaultdict, deque
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from . import ai, logic
+from . import ai, logic, push
 from .core import Session
 from .models import Ball, DemoMatch, Innings, Match, OverCommentary, Player, Prediction, Team, iso_utc, now
 
@@ -254,6 +254,8 @@ def bowl(db, mid: int, forced_outcome: dict | None = None):
 
     updated_inn_balls = [*inn_balls, ball]
     after = logic.state(updated_inn_balls, overs_limit=overs_limit, target=inn.target)
+    if wicket and demo_match_id(db) == mid:
+        push.record_wicket(db, match, inn, ball, batter.name, after)
     over_done = after["complete"] or (extra is None and after["legal_balls"] % 6 == 0)
 
     if over_done:
@@ -459,6 +461,8 @@ async def _bowl_match(mid: int, background: set[asyncio.Task]):
             spawn(commentate_over(mid, ball.innings_number, ball.over))
         if transition:
             publish(mid, {"type": "innings_transition", "transition": transition})
+        if ball.wicket:
+            push.wake()
         if ball.wicket or ball.bat_runs in (4, 6):
             spawn(commentate_key_ball(mid, ball.seq))
         if transition and transition.get("completed"):

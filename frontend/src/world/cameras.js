@@ -32,7 +32,6 @@ export const STATIONS = {
   analytics: { pos: exhibitPoint(32, 13), look: exhibitPoint(0, 2.4), fov: 42, shift: [[0.24, 0.02], [0, 0.27]] },
   ask: { pos: exhibitPoint(10, 3), look: exhibitPoint(0, 2.7), fov: 42, shift: [[0.22, 0], [0, 0.3]] },
   chat: { pos: [92, 13.4, 24], look: [8, 0, -6], fov: 50, shift: [[0.03, 0.05], [0, 0.32]] },
-  cinema: { pos: [0, 24, 8], look: [0, 43.5, 116], fov: 40, shift: [[0, 0.24], [0, 0.3]] },
   auth: { pos: [0, 1.75, -69.4], look: [0, 6.5, 0], fov: 62, shift: [[0.2, 0], [0, 0.2]] },
   profile: { pos: [54, 15, -58], look: [0, 0, 6], fov: 44, shift: [[0.18, 0], [0, 0.2]] },
   lost: { pos: [-62.5, 0.75, -20], look: [-58.5, 0.5, -17], fov: 46, shift: NONE },

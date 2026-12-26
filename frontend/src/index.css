@@ -28,13 +28,23 @@
 
 :root {
   color-scheme: dark;
-  --nav: 3.75rem;
+  --bar: 0rem; /* offline notice under the navigation */
+  --nav: calc(3.75rem + var(--bar));
   --tabs: 0rem;
 }
 @media (max-width: 1023px) {
   :root {
-    --nav: 3.25rem;
+    --nav: calc(3.25rem + var(--bar));
     --tabs: calc(3.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+html[data-offline] {
+  --bar: 2.5rem;
+}
+@media (min-width: 640px) {
+  html[data-offline] {
+    --bar: 2rem;
   }
 }
 
@@ -83,7 +93,7 @@ h3 {
 .stage {
   pointer-events: none;
 }
-.stage :is(.panel, a, button, input, select, form, iframe, summary, [data-solid]) {
+.stage :is(.panel, a, button, input, select, form, summary, [data-solid]) {
   pointer-events: auto;
 }
 
@@ -94,6 +104,14 @@ h3 {
 }
 .blink {
   animation: blink 1.6s ease-in-out infinite;
+}
+@keyframes listening {
+  50% {
+    transform: scaleY(0.35);
+  }
+}
+.listening {
+  animation: listening 0.85s ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   *,

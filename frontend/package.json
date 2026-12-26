@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test src/world/"
+    "test": "node --test src/world/ src/lib/"
   },
   "dependencies": {
     "@fontsource/barlow": "^6.0.0",

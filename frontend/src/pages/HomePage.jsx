@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowDown, ArrowRight } from 'lucide-react'
 import { api, formatDateTime } from '../lib/api'
 import { useMatch } from '../context/MatchContext'
+import { InstallApp, WicketAlerts } from '../components/AppControls'
 import { BallPill, Button, ErrorBanner, Footer, StatusBadge, TeamBadge, cx, usePage } from '../components/UI'
 import { chaseLine, teamShort } from '../components/Scoreboard'
 import { world } from '../world/worldStore'
@@ -88,9 +89,8 @@ const best = (list, score) => [...list].sort((a, b) => score(b) - score(a))
 export function HomePage() {
   usePage('home')
   useScrollFlight()
-  const { matches, detail, balls } = useMatch()
+  const { matches, detail, balls, offline } = useMatch()
   const [result, setResult] = useState(null) // latest finished match, for players and highlights
-  const [videos, setVideos] = useState(null)
   const next = useRef(null)
 
   const finished = useMemo(() => matches.filter((m) => m.status === 'completed').sort((a, b) => b.scheduled_at.localeCompare(a.scheduled_at))[0], [matches])
@@ -102,11 +102,6 @@ export function HomePage() {
       .catch(() => {})
     return () => (on = false)
   }, [finished?.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    let on = true
-    api.videos('featured', 3).then((v) => on && setVideos(v)).catch(() => on && setVideos({ videos: [], official_channels: [] }))
-    return () => (on = false)
-  }, [])
 
   // Prefer the match being played; fall back to the last result until enough has happened
   const key = (list) => list.filter((b) => b.wicket || b.bat_runs >= 4)
@@ -122,7 +117,7 @@ export function HomePage() {
       ...bowl.filter((p) => p.wickets > 0).slice(0, 2).map((p) => ({ key: `w${p.player_id}`, name: p.name, team: p.team, figure: `${p.wickets}/${p.runs}`, detail: `in ${p.overs} overs, economy ${p.economy.toFixed(2)}` })),
     ]
   }, [source.detail])
-  const from = source.detail && `${source.detail.team_a_short} v ${source.detail.team_b_short}${live ? ', live now' : ''}`
+  const from = source.detail && `${source.detail.team_a_short} v ${source.detail.team_b_short}${live && !offline ? ', live now' : ''}`
 
   return (
     <div className="stage relative z-10 px-4 pb-[calc(var(--tabs)+1.5rem)] sm:px-6 lg:px-12">
@@ -183,30 +178,15 @@ export function HomePage() {
 
       <section className="flex min-h-[96svh] flex-col justify-end pt-[38svh] pb-4">
         <div className="mx-auto w-full max-w-5xl">
-          <div className="mb-3 flex flex-wrap items-end justify-between gap-3 [text-shadow:0_1px_14px_rgb(0_0_0/.85)]">
-            <h2 className="text-4xl leading-none font-bold sm:text-5xl">Cricket Cinema</h2>
-            <Button as={Link} to="/cinema">Open the cinema</Button>
+          <h2 className="mb-3 text-4xl leading-none font-bold [text-shadow:0_1px_14px_rgb(0_0_0/.85)] sm:text-5xl">Take the match with you</h2>
+          <div className="panel grid gap-6 p-5 md:grid-cols-3">
+            <WicketAlerts />
+            <InstallApp />
+            <div>
+              <h3 className="text-lg font-semibold">No signal</h3>
+              <p className="mt-0.5 text-[15px] text-muted">The latest scorecard and ball-by-ball feed stay on this device. Open the app offline and it shows them, with the time they were saved.</p>
+            </div>
           </div>
-          {videos?.videos.length > 0 ? (
-            <div className="grid gap-3 sm:grid-cols-3">
-              {videos.videos.map((v) => (
-                <Link key={v.id} to={`/cinema?v=${v.id}`} className="panel overflow-hidden hover:border-ink/40">
-                  <img src={v.thumbnail} alt="" loading="lazy" className="aspect-video w-full object-cover" />
-                  <span className="line-clamp-2 p-3 pb-0 text-[15px] leading-snug font-medium">{v.title}</span>
-                  <span className="block px-3 pt-1 pb-3 text-sm text-muted">{v.channel}</span>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <div className="panel p-4">
-              <p className="text-[15px]">Watch highlights and coaching from official channels:</p>
-              <ul className="mt-2 flex flex-wrap gap-2">
-                {(videos?.official_channels || []).map((c) => (
-                  <li key={c.url}><Button as="a" size="sm" href={c.url} target="_blank" rel="noopener">{c.name}</Button></li>
-                ))}
-              </ul>
-            </div>
-          )}
           <Footer />
         </div>
       </section>
