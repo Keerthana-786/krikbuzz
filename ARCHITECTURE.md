@@ -1,53 +1,73 @@
-# BOUNDARYVERSE — Architecture
+# BOUNDARYVERSE architecture
 
 ```
-React 18 + Three.js (R3F / Drei / Framer Motion)  ──REST + WebSocket──►  FastAPI (1 worker)  ──SQLAlchemy──►  PostgreSQL
-                                                                                  │
-                                                                                  ├──HTTPS──►  Gemini REST API
-                                                                                  └──HTTPS──►  YouTube Data API v3
+Browser                                             FastAPI, one worker
+ pages (HTML panels) ──┐                             ├─ REST: auth, matches, predictions, chat, ask, videos
+ MatchContext ─────────┼── REST snapshot ──────────► ├─ /ws: replay from DB, then live events
+ one WebSocket ────────┘◄─ ball, score, chat, AI ─── ├─ simulator: one ball every 2.5 s
+ worldStore ► one persistent 3D canvas               └─► PostgreSQL, Gemini, YouTube Data API
 ```
 
-## 3D Frontend Architecture (`frontend/src/components/3d/`)
-- **Design System & Adaptive Quality (`GraphicsContext.jsx`, `SceneShell.jsx`)**:
-  - Automatic WebGL capability check, `prefers-reduced-motion` detection, and 2D fallback (`Default2DFallback`) for unsupported devices.
-  - Quality presets (`Low`, `Medium`, `High`, `Ultra`, `2D Fallback`) dynamically scale DPR, shadows, instanced spectators (`140`–`1600`), floodlights, and particle density.
-- **3D Cricket Stadium (`StadiumScene.jsx`, `StadiumLighting.jsx`, `CameraController.jsx`)**:
-  - Oval turf with mowed rings, 22-yard pitch, creases, 3D stumps/bails (scatter animation on wicket), boundary rope, LED ad boards, 3-tier stands, roof canopy, 4 floodlight towers (`StadiumLighting`), instanced animated spectators, and giant 3D stadium scoreboard.
-  - 6 camera modes (`Aerial`, `Broadcast`, `Pitch`, `Bowler`, `Batsman`, `Boundary`) with smooth `lerp` transitions and `OrbitControls` (`CameraController`).
-- **3D Players & Ball (`CricketPlayers.jsx`, `CricketBall3D.jsx`)**:
-  - Procedural articulated 3D rigs (striker, non-striker, bowler, wicketkeeper, 2 umpires, 9 outfield/infield fielders = 11) and 3D seam cricket ball driven strictly by WebSocket ball events (`FOUR`, `SIX`, `WICKET`, `DOT`, `1/2/3`, `wide`).
-  - *Limitation*: Uses procedural articulated geometry and keyframe/frame-loop animations rather than external motion-captured GLTF/GLB skeletal assets; 3D visuals never alter official backend scores.
-- **3D Interactive Widgets (`Interactive3DWidgets.jsx`, `AmbientCricketBg.jsx`)**:
-  - 3D floating prediction pods (`0-5`, `6-10`, `11+`), 3D Gold/Silver/Bronze championship podium, 3D holographic Gemini AI orb, rotatable 3D over-by-over analytics bars (`/analytics`), and ambient 3D stadium-night backdrop for Chat/Auth/Profile.
+## Rules the design protects
 
-## Core Design Principles
-1. **Event-Sourced Cricket State (`logic.py`)**: Every ball is stored persistently in `balls` with a monotonically increasing `seq` unique per match (`UNIQUE(match_id, seq)`). Total score, wickets, overs, run rate, strike rotation, extras, batting/bowling scorecards, fall of wickets, and match results are all computed purely from ball records.
-2. **2-Innings Simulation Engine (`sim.py`)**:
-   - One delivery every `SIM_INTERVAL_SECONDS` (default `2.5s`, <= 3s requirement).
-   - Guarded by per-match `asyncio.Lock`, `SELECT ... FOR UPDATE` on PostgreSQL, `MAX(seq) + 1`, and unique constraint rollback on collision.
-   - Automatically transitions from Innings 1 to Innings 2 with `target = inn1_runs + 1`, and completes on target chase, 10 wickets, or `overs_limit`.
-   - Settles `predictions` for `(match_id, innings_number, over)` only when the over completes.
-3. **Zero-Gap WebSocket Recovery (`/ws?matchId={id}&since={seq}`)**:
-   - Client subscribes to the match queue **before** replaying missed rows from the DB so no ball emitted during handshake can be lost.
-   - Reconnects automatically with exponential backoff and strict client-side `seq` deduplication.
-   - Event types: `ball`, `score`, `chat`, `chat_error`, `ai_commentary`, `ball_ai_commentary`, `innings_transition`, `ping`, `pong`.
-4. **Fan Chat Moderation & Rate Limiting**:
-   - Supports both `POST /api/matches/{id}/chat` and WebSocket `{type: "chat", token, text}` through the exact same `_process_chat` pipeline.
-   - Sliding-window rate limiter enforces max `5` messages per `10` seconds per user (`429`).
-   - Fast regex profanity check + Gemini AI moderation rejects abusive content (`422`) before persistence.
-5. **Grounded Gemini AI (`ai.py`)**:
-   - **Ask the Match**: Builds structured JSON from PostgreSQL (`batting_scorecard`, `bowling_scorecard`, `fall_of_wickets`, `overs_summary`, `recent_deliveries`). Returns an honest unavailable message when Gemini is unconfigured or errors — never fabricates statistics.
-   - **AI Commentary**: Generates persisted over summaries (`over_commentaries`) and key-delivery reactions (wickets, 4s, 6s) broadcast live over WebSockets.
+1. **The backend owns the score.** `balls` is the record. Scores, scorecards, strike, partnerships and results are all derived from it in `logic.py`. The frontend displays those numbers and never adds anything up.
+2. **No delivery is lost or shown twice.** `seq` is unique per match and rises by one. The socket subscribes before it replays, and the client reconnects with the last `seq` it handled.
+3. **AI only writes text.** No code path takes a value from Gemini into match state.
 
-## Database Schema
-- `users`: auth credentials (`bcrypt`), `role` (`user` | `admin`)
-- `teams` 1—n `players`
-- `matches` references two `teams` (`team_a_id`, `team_b_id`), metadata, `status`, `overs_limit`, `result_text`
-- `innings`: `UNIQUE(match_id, number)`, `batting_team_id`, `target`
-- `balls`: `UNIQUE(match_id, seq)`, links to `match`, `innings`, `striker`, `bowler`, runs, extras, wicket, commentary, `ai_commentary`
-- `over_commentaries`: `UNIQUE(match_id, innings_number, over)`, persisted AI over summaries
-- `predictions`: `UNIQUE(user_id, match_id, innings_number, over)`, `CHECK(choice in ('0-5','6-10','11+'))`, nullable `points`
-- `chat_messages`: persistent per-match chat history indexed by `match_id` and `user_id`
+## 3D frontend
 
-## Scaling Note
-Run **1 uvicorn worker** for the built-in in-memory pub/sub and simulator loop. To scale horizontally across multiple workers/pods, swap `sim.publish` and `_rate_buckets` to Redis Pub/Sub + sorted sets and run the simulator as a dedicated worker process.
+**One canvas for the whole app.** `App.jsx` mounts `World` once behind the router. Each page is a camera position in the same stadium with HTML panels in front, so moving between pages is a camera move, not a reload. Three.js is a separate lazy chunk; pages work before it arrives and without it.
+
+| File | Role |
+| --- | --- |
+| `context/GraphicsContext.jsx` | Quality tiers, WebGL detection, reduced motion |
+| `context/MatchContext.jsx` | The one REST snapshot and socket shared by every page and the scene |
+| `world/worldStore.js` | Small external store: pages write what to show, the scene reads it. Page updates never re-render the canvas |
+| `world/matchPlay.js` | Turns a recorded delivery into choreography and owns the playback clock. No Three.js, so it runs under Node tests |
+| `world/cameras.js` | Six match cameras, a station per page, the landing fly-through |
+| `world/rig.js` | Procedural cricketer: joint values solved into matrices, two-bone IK for hands on the bat |
+| `components/3d/SceneShell.jsx` | Canvas, adaptive resolution, error boundary, context-loss recovery |
+| `components/3d/StadiumScene.jsx` | Turf, pitch, creases, wickets, rope, LED boards, three-tier stands, crowd, big screens |
+| `components/3d/StadiumLighting.jsx` | Sky, floodlight towers, shadows |
+| `components/3d/CricketPlayers.jsx` | Batters, bowler, keeper, nine fielders, two umpires and what each does during a ball |
+| `components/3d/CricketBall3D.jsx` | Match ball with trail, and the stitched leather ball |
+| `components/3d/CameraController.jsx` | Transitions, following the ball, manual orbit limits, framing beside panels |
+| `components/3d/Interactive3DWidgets.jsx` | Prediction plinths, podium, over bars, AI orb, fan placards, players' gate |
+| `components/Ground2D.jsx` | SVG overhead view using the same choreography |
+
+The ground is modelled in metres. All geometry and textures are generated in code; there are no third-party 3D assets, and no physics engine, because the outcome is already decided when the ball is drawn.
+
+**What is a visual choice.** The backend records runs, extras and wickets, not where the ball went or how a batter was out. Shot direction and bowled-or-caught are derived from the delivery's `seq`, so every viewer sees the same thing. They are not match data and appear in no text or statistic.
+
+**Performance.** Crowd, players, stitches and lamps are `InstancedMesh`. Per-frame code allocates almost nothing. Only the current page's exhibit is mounted. Auto quality first lowers resolution, then drops a tier. Measured at 1440x860 on a 2x display with Intel UHD 630 integrated graphics: 60 fps on Auto, 53 on High.
+
+**Fallbacks.** No WebGL, a lost context or a scene error all lead to the 2D ground. With reduced motion, cameras cut instead of gliding and idle movement stops. Every 3D control has an HTML equivalent and every chart has a table.
+
+## Backend
+
+- **`sim.py`** bowls to a deadline of `SIM_INTERVAL_SECONDS`, under a per-match lock with `SELECT ... FOR UPDATE`. A failed step is retried. Overs settle predictions when complete. The demo runs match after match; `demo_matches` maps the slug `demo` to the current one, and only the last three cycles are listed.
+- **`main.py`** holds the routes. Predictions take the same lock as the simulator, so an over cannot start between the check and the insert. An over that is never bowled is reported as `not_bowled`.
+- **`ai.py`** wraps Gemini with a timeout, backoff on 429 and 5xx, and a non-AI path for every caller. Prompts carry compact JSON of recorded data and forbid details that are not recorded.
+- **`youtube.py`** calls the Data API or serves the manual list, cached for six hours.
+
+Socket events: `ball`, `score`, `over_complete`, `innings_transition`, `match_rollover`, `ai_commentary`, `ball_ai_commentary`, `chat`, `chat_error`, `ping`, `pong`.
+
+Tables: `users`, `teams`, `players`, `matches`, `demo_matches`, `innings`, `balls` (unique `match_id, seq`), `over_commentaries`, `predictions` (unique per user, match, innings, over), `chat_messages`.
+
+## Security
+
+- bcrypt passwords, HS256 JWTs, and roles read from the database on each request, not from the token.
+- Failed logins are throttled and take the same time whether or not the email exists.
+- Chat, questions and AI commentary are rate-limited. User text is validated, stripped of control characters and always rendered as text.
+- API keys stay on the server. CORS allows only listed origins.
+- The JWT is kept in `localStorage`, as before. That is readable by any script on the page, so HTML from users or AI is never rendered.
+
+## Why one worker, and what Redis would change
+
+Broadcasts, rate limits and the simulator live in process memory. A second worker would have its own copy: fans connected to it would miss events and limits would double. The Dockerfile and `render.yaml` therefore pin one worker.
+
+Redis was evaluated and left out: it adds a paid service and a failure mode, and one async worker is enough at this size. To scale out:
+
+1. `sim.publish` publishes to a Redis channel per match; each worker relays it to its own sockets. Nothing else changes for clients: Pub/Sub may drop messages, but the socket already refills any `seq` gap from the database.
+2. Rate buckets become Redis sorted sets.
+3. The simulator runs in one place, as its own process or behind a Redis lease.

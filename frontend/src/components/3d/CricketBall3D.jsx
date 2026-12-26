@@ -66,7 +66,7 @@ export function LeatherBall({ detail = 1, branded = true, ...props }) {
         <torusGeometry args={[0.997, 0.016, 8, 96]} />
         <meshStandardMaterial color="#6e1413" roughness={0.7} />
       </mesh>
-      <primitive object={stitches} dispose={null} />
+      <primitive object={stitches} />
     </group>
   )
 }

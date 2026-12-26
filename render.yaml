@@ -1,3 +1,4 @@
+# The service and database keep their original names: renaming them in a Blueprint creates new, empty ones.
 services:
   - type: web
     name: krikbuzz-live-api
@@ -22,6 +23,10 @@ services:
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: CORS_ORIGINS
+        sync: false
+      - key: YOUTUBE_API_KEY
+        sync: false
+      - key: YOUTUBE_VIDEO_URLS
         sync: false
       - key: SIM_INTERVAL_SECONDS
         value: "2.5"

@@ -349,6 +349,7 @@ async def commentate_over(mid: int, innings_number: int, over: int):
         }
     text = await ai.gemini(
         ai.RULE
+        + ai.COMMENTARY
         + "Write exactly two crisp, energetic sentences of cricket broadcast commentary summarizing this over. "
         f"Reference only players and events in DATA.\nDATA: {json.dumps(summary_data)}"
     )
@@ -403,6 +404,7 @@ async def commentate_key_ball(mid: int, ball_seq: int):
         }
     text = await ai.gemini(
         ai.RULE
+        + ai.COMMENTARY
         + "Write one punchy cricket commentary line (max 22 words) reacting to this key delivery. "
         f"DATA: {json.dumps(data)}"
     )

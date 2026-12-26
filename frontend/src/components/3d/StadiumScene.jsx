@@ -263,7 +263,7 @@ function Crowd({ count, still }) {
     uniforms.current.uTime.value += dt
     uniforms.current.uExcite.value = THREE.MathUtils.damp(uniforms.current.uExcite.value, playback.excitement, 6, dt)
   })
-  return <primitive object={mesh} dispose={null} />
+  return <primitive object={mesh} />
 }
 
 /* ---------------------------- LED boards and screens ---------------------------- */
