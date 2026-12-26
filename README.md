@@ -40,12 +40,12 @@ As of 26 December 2026. "Tested" means covered by the automated tests; "live" me
 | 3D stadium and 2D fallback | Done | 3D seen live; the choreography is tested, the rendering is not |
 | Scorecard, analytics, partnerships | Done | Tested, live |
 | AI commentary on fours, sixes and wickets | Done | Tested with a stand-in for Gemini; live with real Gemini |
-| Sign-up and login | Done | Tested; sign-up not yet checked on the live site |
-| Over predictions and leaderboards | Done | Tested; submitting not yet checked on the live site |
-| Fan chat and moderation | Done | Tested; posting not yet checked on the live site |
-| Ask the Match, typed | Done | Tested; asking not yet checked on the live site |
+| Sign-up and login | Done | Tested; login seen live, sign-up not yet checked on the live site |
+| Over predictions and leaderboards | Done | Tested, live: a prediction was submitted and scored |
+| Fan chat and moderation | Done | Tested, live with AI moderation |
+| Ask the Match, typed | Done | Tested, live with real Gemini |
 | Ask the Match, by voice | Done | Text handling is tested; speech depends on the browser |
-| Admin start and pause | Done | Tested; needs an admin account on the server |
+| Admin start and pause | Done | Tested, live |
 | Installable app and offline scorecard | Partly verified | Saved scorecards are tested; offline mode not yet confirmed on the live site |
 | Wicket push alerts | Built, off on the live site | Tested; the live server has no VAPID keys yet |
 
@@ -54,7 +54,7 @@ As of 26 December 2026. "Tested" means covered by the automated tests; "live" me
 | Role | Email | Password |
 | --- | --- | --- |
 | Fan | Create one on the Sign in page | Any 8 to 72 characters; no email confirmation |
-| Admin (can start and pause the match) | TODO | TODO |
+| Admin (can start and pause the match) | `admin@boundaryverse.example` | TODO |
 
 Everything except predictions, chat, Ask the Match and the admin controls works without an account.
 
