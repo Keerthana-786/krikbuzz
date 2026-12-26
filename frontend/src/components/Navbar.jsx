@@ -107,7 +107,7 @@ export function Navbar() {
         <div className="flex h-[calc(var(--nav)-var(--bar))] items-center justify-between gap-3 px-3 sm:px-6 lg:px-8">
           <Link to="/" className="flex items-center gap-2.5" aria-label="BOUNDARYVERSE home">
             <Logo />
-            <span className="font-display text-xl font-bold tracking-wide">BOUNDARYVERSE</span>
+            <span className="font-display text-xl font-bold tracking-wide max-[359px]:hidden">BOUNDARYVERSE</span>
           </Link>
           <nav aria-label="Main" className="hidden h-full items-stretch gap-1 lg:flex">
             {LINKS.map((l) => (

@@ -395,12 +395,17 @@ async def commentate_key_ball(mid: int, ball_seq: int):
         if not ball or not (ball.wicket or ball.bat_runs in (4, 6)):
             return
         pmap = player_names(db, [ball.striker_id, ball.bowler_id])
+        faced = db.scalars(
+            select(Ball).where(Ball.innings_id == ball.innings_id, Ball.striker_id == ball.striker_id, Ball.seq <= ball_seq)
+        ).all()
         data = {
             "innings": ball.innings_number,
             "over": ball.over,
             "batter": pmap.get(ball.striker_id),
             "bowler": pmap.get(ball.bowler_id),
-            "runs": ball.bat_runs,
+            "runs_off_this_ball": ball.bat_runs,
+            "batter_total_runs_in_innings": sum(b.bat_runs for b in faced),
+            "balls_batter_has_faced_in_innings": sum(b.extra_type != "wide" for b in faced),
             "extra_type": ball.extra_type,
             "wicket": ball.wicket,
         }

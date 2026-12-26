@@ -17,6 +17,8 @@ RULE = (
 COMMENTARY = (
     "DATA records only who bowled, who faced and the outcome. Do not mention or imply line, length, pace, "
     "type of delivery, shot, direction, field position, or how a batter was dismissed, because none of that is known. "
+    "Figures for one ball are not innings totals. Give a batter's total, or call it a duck, a fifty or a milestone, "
+    "only if DATA states that total. "
 )
 UNKNOWN = "The AI is unavailable right now, so I cannot answer that directly."
 BAD = re.compile(

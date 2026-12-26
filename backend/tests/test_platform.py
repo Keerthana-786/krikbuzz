@@ -228,3 +228,17 @@ def test_gemini_retries_then_gives_up():
         hits.clear()
         assert asyncio.run(ai.gemini("hi", retries=0)) is None and len(hits) == 1
         assert hits[0].url.query == b""  # the key travels in a header, never the URL
+
+
+def test_key_ball_prompt_gives_the_batters_real_total():
+    """A batter out on 6 must not be described as out for a duck."""
+    with Session() as db:
+        mid = sim.create_next_demo(db)
+        sim.bowl(db, mid, {"bat_runs": 6})
+        ball, *_ = sim.bowl(db, mid, {"wicket": True})
+        seq = ball.seq
+    with patch.object(sim, "_want_ai_commentary", return_value=True), patch.object(ai, "gemini", AsyncMock(return_value=None)) as g:
+        asyncio.run(sim.commentate_key_ball(mid, seq))
+    prompt = g.call_args.args[0]
+    assert '"runs_off_this_ball": 0' in prompt and '"batter_total_runs_in_innings": 6' in prompt
+    assert '"balls_batter_has_faced_in_innings": 2' in prompt
