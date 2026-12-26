@@ -165,3 +165,4 @@ Backend tests always use a temporary SQLite file and refuse to run against anyth
 On Render's free plan the service sleeps when idle and the demo pauses with it. It resumes from the last recorded ball.
 
 The database and Render service still carry the project's original name internally. Renaming them would create new, empty ones, so do it only when you are ready to move the data.
+# krikbuzz
