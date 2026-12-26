@@ -1,18 +1,19 @@
-# Krikbuzz 3D — Architecture
+# BOUNDARYVERSE — Architecture
 
 ```
 React 18 + Three.js (R3F / Drei / Framer Motion)  ──REST + WebSocket──►  FastAPI (1 worker)  ──SQLAlchemy──►  PostgreSQL
                                                                                   │
-                                                                                  └──HTTPS──►  Gemini REST API
+                                                                                  ├──HTTPS──►  Gemini REST API
+                                                                                  └──HTTPS──►  YouTube Data API v3
 ```
 
 ## 3D Frontend Architecture (`frontend/src/components/3d/`)
 - **Design System & Adaptive Quality (`GraphicsContext.jsx`, `SceneShell.jsx`)**:
   - Automatic WebGL capability check, `prefers-reduced-motion` detection, and 2D fallback (`Default2DFallback`) for unsupported devices.
   - Quality presets (`Low`, `Medium`, `High`, `Ultra`, `2D Fallback`) dynamically scale DPR, shadows, instanced spectators (`140`–`1600`), floodlights, and particle density.
-- **3D Cricket Stadium (`StadiumScene.jsx`)**:
-  - Oval turf with mowed rings, 22-yard pitch, creases, 3D stumps/bails (scatter animation on wicket), boundary rope, LED ad boards, 3-tier stands, roof canopy, 4 floodlight towers, instanced animated spectators, and giant 3D stadium scoreboard.
-  - 6 camera modes (`Aerial`, `Broadcast`, `Pitch`, `Bowler`, `Batsman`, `Boundary`) with smooth `lerp` transitions and `OrbitControls`.
+- **3D Cricket Stadium (`StadiumScene.jsx`, `StadiumLighting.jsx`, `CameraController.jsx`)**:
+  - Oval turf with mowed rings, 22-yard pitch, creases, 3D stumps/bails (scatter animation on wicket), boundary rope, LED ad boards, 3-tier stands, roof canopy, 4 floodlight towers (`StadiumLighting`), instanced animated spectators, and giant 3D stadium scoreboard.
+  - 6 camera modes (`Aerial`, `Broadcast`, `Pitch`, `Bowler`, `Batsman`, `Boundary`) with smooth `lerp` transitions and `OrbitControls` (`CameraController`).
 - **3D Players & Ball (`CricketPlayers.jsx`, `CricketBall3D.jsx`)**:
   - Procedural articulated 3D rigs (striker, non-striker, bowler, wicketkeeper, 2 umpires, 9 outfield/infield fielders = 11) and 3D seam cricket ball driven strictly by WebSocket ball events (`FOUR`, `SIX`, `WICKET`, `DOT`, `1/2/3`, `wide`).
   - *Limitation*: Uses procedural articulated geometry and keyframe/frame-loop animations rather than external motion-captured GLTF/GLB skeletal assets; 3D visuals never alter official backend scores.

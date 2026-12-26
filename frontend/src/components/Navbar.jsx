@@ -4,6 +4,7 @@ import {
   Activity,
   Award,
   BarChart3,
+  Film,
   Home,
   LogIn,
   LogOut,
@@ -20,10 +21,11 @@ import { useGraphics } from '../context/GraphicsContext'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Home', icon: Home, end: true },
-  { to: '/match/1', label: '3D Stadium', icon: Activity, matchPrefix: '/match' },
+  { to: '/match/demo', label: '3D Stadium', icon: Activity, matchPrefix: '/match' },
   { to: '/predictions', label: 'Predictions', icon: Target },
   { to: '/leaderboard', label: 'Leaderboard', icon: Award },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+  { to: '/cinema', label: 'Cinema', icon: Film },
   { to: '/chat', label: 'Fan Chat', icon: MessageSquare },
   { to: '/ask', label: 'Ask AI', icon: Sparkles },
 ]
@@ -56,10 +58,10 @@ export function Navbar() {
           </div>
           <div className="leading-tight">
             <div className="font-display text-lg font-bold tracking-tight text-white">
-              Krikbuzz <span className="text-emerald-400">3D</span>
+              BOUNDARY<span className="text-amber-400">VERSE</span>
             </div>
             <div className="text-[10px] font-medium uppercase tracking-widest text-slate-400">
-              AI Match Centre
+              Step Inside the Game
             </div>
           </div>
         </Link>

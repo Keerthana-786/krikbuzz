@@ -53,7 +53,7 @@ export function AuthPage() {
             <Activity className="h-6 w-6 stroke-[2.5]" />
           </div>
           <h1 className="font-display text-2xl font-bold text-white">
-            {mode === 'login' ? 'Enter the 3D Stadium' : 'Join Krikbuzz 3D'}
+            {mode === 'login' ? 'Step Inside BOUNDARYVERSE' : 'Join BOUNDARYVERSE'}
           </h1>
           <p className="mt-1 text-xs text-slate-400">
             {mode === 'login'

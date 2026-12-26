@@ -267,3 +267,34 @@ def test_two_innings_simulation_completion():
         balls = sim.get_balls(db, 2)
         seqs = [b.seq for b in balls]
         assert seqs == list(range(1, len(seqs) + 1))  # strictly sequential, zero duplicates
+
+
+def test_demo_match_id_and_youtube_videos():
+    with TestClient(app) as c:
+        # 'demo' resolves to Match 1 across REST and WebSocket
+        m_demo = c.get("/api/matches/demo")
+        assert m_demo.status_code == 200
+        assert m_demo.json()["id"] == 1
+        assert m_demo.json()["slug"] == "demo"
+        assert c.get("/api/matches/demo/balls?since=0").status_code == 200
+        assert c.get("/api/matches/demo/leaderboard").status_code == 200
+        assert c.get("/api/matches/not-a-match").status_code == 404
+        with c.websocket_connect("/ws?matchId=demo&since=0") as ws:
+            # Verify handshake succeeds and ping/pong works
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json()["type"] in ("pong", "ball")
+
+        # Unconfigured YouTube returns honest unconfigured state + official channels (no invented IDs)
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": ""}):
+            v = c.get("/api/videos?category=highlights").json()
+            assert v["configured"] is False
+            assert v["videos"] == []
+            assert len(v["official_channels"]) >= 2
+
+        # Manual YOUTUBE_VIDEO_URLS parses valid YouTube URLs/IDs
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}):
+            vm = c.get("/api/videos").json()
+            assert vm["configured"] is True
+            assert vm["mode"] == "manual"
+            assert vm["videos"][0]["id"] == "dQw4w9WgXcQ"
+            assert "youtube-nocookie.com/embed/dQw4w9WgXcQ" in vm["videos"][0]["embed_url"]

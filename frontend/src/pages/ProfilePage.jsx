@@ -21,7 +21,7 @@ export function ProfilePage() {
   const accuracy = preds > 0 ? Math.round((exact / preds) * 100) : 0
 
   const badges = [
-    { label: 'Debutant', unlocked: true, desc: 'Joined Krikbuzz 3D' },
+    { label: 'Debutant', unlocked: true, desc: 'Joined BOUNDARYVERSE' },
     { label: 'Predictor', unlocked: preds >= 1, desc: 'Placed 1+ predictions' },
     { label: 'Bullseye', unlocked: exact >= 1, desc: 'Hit an exact +10 over' },
     { label: 'Century Club', unlocked: pts >= 100, desc: 'Earned 100+ points' },

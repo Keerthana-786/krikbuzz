@@ -452,6 +452,7 @@ def build_match_summary(db, m: Match) -> dict:
 
     return {
         "id": m.id,
+        "slug": "demo" if m.id == 1 else str(m.id),
         "team_a": team_a.name,
         "team_b": team_b.name,
         "team_a_short": team_a.short_name or team_a.name[:3].upper(),

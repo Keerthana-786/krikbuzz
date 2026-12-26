@@ -9,6 +9,7 @@ import { LiveMatchPage } from './pages/LiveMatchPage'
 import { PredictionsPage } from './pages/PredictionsPage'
 import { LeaderboardPage } from './pages/LeaderboardPage'
 import { AnalyticsPage } from './pages/AnalyticsPage'
+import { CricketCinemaPage } from './pages/CricketCinemaPage'
 import { FanChatPage } from './pages/FanChatPage'
 import { AskMatchPage } from './pages/AskMatchPage'
 import { AuthPage } from './pages/AuthPage'
@@ -27,11 +28,12 @@ function AnimatedRoutes() {
       >
         <Routes location={location}>
           <Route path="/" element={<HomePage />} />
-          <Route path="/match" element={<Navigate to="/match/1" replace />} />
+          <Route path="/match" element={<Navigate to="/match/demo" replace />} />
           <Route path="/match/:id" element={<LiveMatchPage />} />
           <Route path="/predictions" element={<PredictionsPage />} />
           <Route path="/leaderboard" element={<LeaderboardPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/cinema" element={<CricketCinemaPage />} />
           <Route path="/chat" element={<FanChatPage />} />
           <Route path="/ask" element={<AskMatchPage />} />
           <Route path="/auth" element={<AuthPage />} />
@@ -60,8 +62,8 @@ export default function App() {
             <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-6 sm:px-6 lg:px-8">
               <AnimatedRoutes />
             </main>
-            <footer className="border-t border-slate-800/70 bg-[#060a14]/80 py-5 text-center text-xs text-slate-500">
-              Krikbuzz 3D · India AI Open Round 2 · Real-Time 3D Cricket Match Centre powered by Three.js, FastAPI, WebSockets & Gemini AI
+            <footer className="border-t border-slate-800/70 bg-[#06090f]/85 py-5 text-center text-xs text-slate-500">
+              BOUNDARYVERSE · &ldquo;Step Inside the Game.&rdquo; · Immersive 3D AI Cricket Platform powered by Three.js, FastAPI, WebSockets &amp; Gemini AI
             </footer>
           </div>
         </BrowserRouter>

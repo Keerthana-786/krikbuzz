@@ -68,6 +68,8 @@ export const api = {
   me: () => apiFetch('/api/auth/me'),
   matches: () => apiFetch('/api/matches', { auth: false }),
   match: (id) => apiFetch(`/api/matches/${id}`, { auth: false }),
+  videos: (category = 'featured', limit = 8) =>
+    apiFetch(`/api/videos?category=${encodeURIComponent(category)}&limit=${limit}`, { auth: false }),
   balls: (id, since = 0) => apiFetch(`/api/matches/${id}/balls?since=${since}`, { auth: false }),
   myPredictions: (id) => apiFetch(`/api/matches/${id}/predictions`),
   predict: (id, payload) => apiFetch(`/api/matches/${id}/predictions`, { method: 'POST', body: payload }),

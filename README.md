@@ -1,9 +1,11 @@
-# Krikbuzz Live — AI-Powered Real-Time Cricket Match Centre
+# BOUNDARYVERSE — "Step Inside the Game."
 
-Built for the **India AI Open Round 2** challenge. A full-stack real-time cricket platform with FastAPI, PostgreSQL, SQLAlchemy, WebSockets, React (Vite + Tailwind CSS), and grounded Gemini AI.
+An immersive, full-screen 3D AI-powered cricket platform built with Three.js, React Three Fiber, `@react-three/drei`, Framer Motion, FastAPI, PostgreSQL, SQLAlchemy, WebSockets, and Google Gemini AI.
 
 ## Features
-- **Immersive 3D Stadium & Broadcast Match Centre**: Full-screen Three.js / React Three Fiber 3D cricket stadium with 6 camera modes (`Aerial`, `Broadcast`, `Pitch`, `Bowler`, `Batsman`, `Boundary`), 11 fielders, 2 umpires, wicketkeeper, batters, bowler, instanced spectators, and real-time 3D ball trajectories synced to WebSocket deliveries.
+- **Immersive 3D Stadium & Broadcast Match Centre**: Full-screen Three.js / React Three Fiber 3D cricket stadium (`StadiumScene`, `StadiumLighting`, `CameraController`, `CricketPlayers`, `CricketBall3D`) with 6 camera modes (`Aerial`, `Broadcast`, `Pitch`, `Bowler`, `Batsman`, `Boundary`), fullscreen stadium toggle, 11 fielders, 2 umpires, wicketkeeper, batters, bowler, instanced spectators, and real-time 3D ball trajectories synced to WebSocket deliveries.
+- **Cricket Cinema (`/cinema`)**: Privacy-enhanced YouTube embeds (`youtube-nocookie.com`) across Featured, Highlights, Analysis, Batting/Bowling Tutorials, News, and Stadium categories using `YOUTUBE_API_KEY` (server-side only) or manual `YOUTUBE_VIDEO_URLS`, plus graceful fallback & official channel links.
+- **Demo Match ID (`demo`)**: Supports both `/api/matches/demo` / `/ws?matchId=demo` and numeric match IDs.
 - **Adaptive 3D Quality & Accessibility**: `Low`, `Medium`, `High`, `Ultra`, and `2D Fallback` presets, automatic WebGL detection, `prefers-reduced-motion` support, and accessible 2D numeric alternatives.
 - **Live Scorecards & 3D Analytics (`/analytics`)**: Real-time scoreboard, run rate, target chase & RRR, batting/bowling scorecards, fall of wickets, and rotatable 3D over-by-over run bars.
 - **3D Over Predictions & Podium Leaderboard**: Interactive floating 3D prediction pods (`0-5`, `6-10`, `11+`) locked when the over begins (+10 exact / +3 adjacent) and a 3D Gold/Silver/Bronze championship podium.

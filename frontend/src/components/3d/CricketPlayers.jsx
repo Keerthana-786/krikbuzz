@@ -39,11 +39,22 @@ function PlayerRig({
       groupRef.current.position.z = position[2] - 2.5 + u * 2.5
       rArmX = -u * Math.PI * 2.2
       torsoX = 0.22
-    } else if (role === 'striker' && (animState === 'bat_hit' || animState === 'bat_defend') && animProgress > 0.25 && animProgress < 0.75) {
+    } else if (role === 'striker' && (animState === 'bat_hit' || animState === 'bat_pull' || animState === 'bat_defend') && animProgress > 0.25 && animProgress < 0.75) {
       const u = Math.sin(((animProgress - 0.25) / 0.5) * Math.PI)
-      rArmX = animState === 'bat_hit' ? -1.4 * u : -0.65 * u
-      lArmX = animState === 'bat_hit' ? -1.2 * u : -0.6 * u
-      torsoX = 0.28 * u
+      if (animState === 'bat_pull') {
+        rArmX = -1.1 * u
+        rArmZ = -0.8 * u
+        lArmX = -1.0 * u
+        torsoX = -0.15 * u
+      } else if (animState === 'bat_hit') {
+        rArmX = -1.4 * u
+        lArmX = -1.2 * u
+        torsoX = 0.28 * u
+      } else {
+        rArmX = -0.65 * u
+        lArmX = -0.6 * u
+        torsoX = 0.22 * u
+      }
     } else if ((role === 'striker' || role === 'non_striker') && animState === 'run' && animProgress > 0.45) {
       const u = Math.sin(((animProgress - 0.45) / 0.55) * Math.PI)
       const dir = role === 'striker' ? -1 : 1
@@ -177,7 +188,8 @@ export function CricketPlayers({
     if (ballTriggerKey > 0 && latestBall) {
       progressRef.current = 0
       if (latestBall.wicket) animStateRef.current = 'celebrate_wicket'
-      else if (latestBall.bat_runs >= 4) animStateRef.current = 'celebrate_boundary'
+      else if (latestBall.bat_runs === 6) animStateRef.current = 'bat_pull'
+      else if (latestBall.bat_runs === 4) animStateRef.current = 'celebrate_boundary'
       else if (latestBall.bat_runs >= 1) animStateRef.current = 'run'
       else animStateRef.current = 'bat_defend'
     }
@@ -204,7 +216,7 @@ export function CricketPlayers({
         hasBat
         hasHelmet
         role="striker"
-        animState={animStateRef.current === 'idle' ? 'idle' : animStateRef.current === 'bat_defend' ? 'bat_defend' : animStateRef.current === 'celebrate_boundary' ? 'celebrate_boundary' : animStateRef.current === 'run' ? 'run' : 'bat_hit'}
+        animState={animStateRef.current === 'idle' ? 'idle' : animStateRef.current === 'bat_defend' ? 'bat_defend' : animStateRef.current === 'bat_pull' ? 'bat_pull' : animStateRef.current === 'celebrate_boundary' ? 'celebrate_boundary' : animStateRef.current === 'run' ? 'run' : 'bat_hit'}
         animProgress={progressRef.current}
       />
 

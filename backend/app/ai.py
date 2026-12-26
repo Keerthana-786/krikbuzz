@@ -1,12 +1,13 @@
+import asyncio
 import logging
 import os
 import re
 import httpx
 
-logger = logging.getLogger("krikbuzz.ai")
+logger = logging.getLogger("boundaryverse.ai")
 
 RULE = (
-    "You are Krikbuzz Live AI, a factual cricket analyst. "
+    "You are BOUNDARYVERSE AI, a factual cricket analyst. "
     "Use ONLY the structured DATA provided below. "
     "Never invent scores, players, records, venues, or events not present in DATA. "
     "If DATA cannot answer the question, reply plainly that you cannot determine that from the available match data. "
@@ -24,29 +25,37 @@ BAD = re.compile(
 )
 
 
-async def gemini(prompt: str) -> str | None:
+async def gemini(prompt: str, retries: int = 2) -> str | None:
     key, model = os.getenv("GEMINI_API_KEY", "").strip(), os.getenv("GEMINI_MODEL", "").strip()
     if not key or not model:
         return None
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    try:
-        async with httpx.AsyncClient(timeout=15) as c:
-            r = await c.post(
-                url,
-                headers={"x-goog-api-key": key},
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.2},
-                },
-            )
-            r.raise_for_status()
-            return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except httpx.HTTPStatusError as exc:
-        logger.warning("Gemini API HTTP %s for model %s", exc.response.status_code, model)
-        return None
-    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-        logger.warning("Gemini API error (%s) for model %s", type(exc).__name__, model)
-        return None
+    for attempt in range(retries + 1):
+        try:
+            async with httpx.AsyncClient(timeout=15) as c:
+                r = await c.post(
+                    url,
+                    headers={"x-goog-api-key": key},
+                    json={
+                        "contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": 0.2},
+                    },
+                )
+                if r.status_code in (429, 503) and attempt < retries:
+                    await asyncio.sleep(0.4 * (2 ** attempt))
+                    continue
+                r.raise_for_status()
+                return r.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except httpx.HTTPStatusError as exc:
+            logger.warning("Gemini API HTTP %s for model %s", exc.response.status_code, model)
+            return None
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
+            if isinstance(exc, httpx.HTTPError) and attempt < retries:
+                await asyncio.sleep(0.4 * (2 ** attempt))
+                continue
+            logger.warning("Gemini API error (%s) for model %s", type(exc).__name__, model)
+            return None
+    return None
 
 
 async def moderate(text: str) -> tuple[bool, str]:

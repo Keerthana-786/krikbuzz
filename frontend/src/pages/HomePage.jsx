@@ -7,6 +7,7 @@ import {
   BarChart3,
   Calendar,
   Camera,
+  Film,
   MapPin,
   MessageSquare,
   ShieldCheck,
@@ -127,7 +128,7 @@ export function HomePage() {
     return () => clearInterval(timer)
   }, [])
 
-  if (loading) return <LoadingState label="Entering 3D Krikbuzz Stadium..." />
+  if (loading) return <LoadingState label="Entering BOUNDARYVERSE 3D Stadium..." />
 
   const liveMatches = matches.filter((m) => m.status === 'live')
   const upcomingMatches = matches.filter((m) => m.status === 'upcoming')
@@ -188,8 +189,8 @@ export function HomePage() {
             <div className="lg:col-span-7 space-y-4">
               <div className="flex flex-wrap items-center gap-2.5">
                 <StatusBadge status={featured.status} />
-                <span className="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-                  Interactive 3D Arena
+                <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-3 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                  BOUNDARYVERSE · Step Inside the Game
                 </span>
                 <span className="text-xs text-slate-300">{featured.format}</span>
               </div>
@@ -211,11 +212,11 @@ export function HomePage() {
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <Link
-                  to={`/match/${featured.id}`}
-                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/30 transition hover:bg-emerald-400"
+                  to={`/match/${featured.slug || featured.id}`}
+                  className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-amber-500/20 transition hover:bg-amber-300"
                 >
                   <Activity className="h-4 w-4" />
-                  Launch 3D Match Centre
+                  Enter Stadium
                 </Link>
                 <Link
                   to="/predictions"
@@ -334,6 +335,31 @@ export function HomePage() {
           </div>
         </section>
       )}
+
+      {/* Cricket Cinema & Platform Highlights */}
+      <section className="rounded-3xl border border-amber-500/20 bg-gradient-to-r from-[#0e1522] via-[#0b121c] to-[#12160f] p-6 sm:p-7">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-400">
+              <Film className="h-4 w-4" />
+              Cricket Cinema
+            </div>
+            <h2 className="font-display text-xl font-bold text-white">
+              Official Highlights, Analysis &amp; Masterclasses
+            </h2>
+            <p className="max-w-2xl text-xs text-slate-400">
+              Watch privacy-enhanced YouTube cricket highlights, batting &amp; bowling tutorials, and official ICC/IPL channels.
+            </p>
+          </div>
+          <Link
+            to="/cinema"
+            className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-amber-300"
+          >
+            <Film className="h-4 w-4" />
+            Open Cricket Cinema
+          </Link>
+        </div>
+      </section>
 
       {/* 3D Platform Feature Strip */}
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

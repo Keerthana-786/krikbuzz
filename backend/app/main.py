@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from . import ai, logic, sim
+from . import ai, logic, sim, youtube
 from .core import Session, admin, check_pw, current_user, decode_user, engine, get_db, hash_pw, token
 from .models import Base, ChatMessage, Innings, Match, Player, Prediction, Team, User, iso_utc
 
@@ -149,7 +149,7 @@ def seed():
     Base.metadata.create_all(engine)
     with Session() as db:
         email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
-        if email and pw and not db.scalar(select(User).where(User.email == email.lower())):
+        if email and pw and not db.scalar(select(User).where((User.email == email.lower()) | (User.username == "admin"))):
             db.add(User(username="admin", email=email.lower(), password_hash=hash_pw(pw), role="admin"))
 
         if not db.scalar(select(Team)):
@@ -255,7 +255,7 @@ def _cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
-app = FastAPI(title="Krikbuzz Live", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="BOUNDARYVERSE", version="2.0.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
@@ -288,8 +288,22 @@ class Ask(BaseModel):
     question: str = Field(min_length=1, max_length=300)
 
 
-def get_match(db, mid: int) -> Match:
-    m = db.get(Match, mid)
+def resolve_match_id(raw_id: str) -> int:
+    val = str(raw_id).strip().lower()
+    if val == "demo":
+        return 1
+    try:
+        mid = int(val)
+    except ValueError:
+        raise HTTPException(404, "Match not found")
+    if mid < 1:
+        raise HTTPException(404, "Match not found")
+    return mid
+
+
+def get_match(db, mid: int | str) -> Match:
+    resolved = resolve_match_id(mid) if not isinstance(mid, int) else mid
+    m = db.get(Match, resolved)
     if not m:
         raise HTTPException(404, "Match not found")
     return m
@@ -358,33 +372,38 @@ def me(user: User = Depends(current_user), db=Depends(get_db)):
     }
 
 
+@app.get("/api/videos")
+async def videos(category: str = "featured", limit: int = 8):
+    return await youtube.fetch_videos(category=category, max_results=limit)
+
+
 @app.get("/api/matches")
 def matches(db=Depends(get_db)):
     return [summary(db, m) for m in db.scalars(select(Match).order_by(Match.id))]
 
 
 @app.get("/api/matches/{id}")
-def match_detail(id: int, db=Depends(get_db)):
+def match_detail(id: str, db=Depends(get_db)):
     m = get_match(db, id)
     return sim.build_match_detail(db, m)
 
 
 @app.get("/api/matches/{id}/balls")
-def balls(id: int, since: int = 0, db=Depends(get_db)):
-    get_match(db, id)
+def balls(id: str, since: int = 0, db=Depends(get_db)):
+    m = get_match(db, id)
     pmap = sim.player_names(db)
-    return [sim.ball_dict(b, pmap) for b in sim.get_balls(db, id, since)]
+    return [sim.ball_dict(b, pmap) for b in sim.get_balls(db, m.id, since)]
 
 
 @app.get("/api/matches/{id}/predictions")
-def my_predictions(id: int, user: User = Depends(current_user), db=Depends(get_db)):
-    get_match(db, id)
+def my_predictions(id: str, user: User = Depends(current_user), db=Depends(get_db)):
+    m = get_match(db, id)
     preds = db.scalars(
         select(Prediction)
-        .where(Prediction.match_id == id, Prediction.user_id == user.id)
+        .where(Prediction.match_id == m.id, Prediction.user_id == user.id)
         .order_by(Prediction.innings_number, Prediction.over)
     ).all()
-    all_balls = sim.get_balls(db, id)
+    all_balls = sim.get_balls(db, m.id)
     out = []
     for p in preds:
         ov_balls = [b for b in all_balls if b.innings_number == p.innings_number and b.over == p.over]
@@ -407,26 +426,27 @@ def my_predictions(id: int, user: User = Depends(current_user), db=Depends(get_d
 
 # async + per-match lock so lock checks cannot interleave with simulator writes
 @app.post("/api/matches/{id}/predictions", status_code=201)
-async def predict(id: int, body: Predict, user: User = Depends(current_user), db=Depends(get_db)):
-    async with sim.get_lock(id):
-        m = get_match(db, id)
+async def predict(id: str, body: Predict, user: User = Depends(current_user), db=Depends(get_db)):
+    mid = resolve_match_id(id)
+    async with sim.get_lock(mid):
+        m = get_match(db, mid)
         if m.status == "completed":
             raise HTTPException(409, "Match is already completed")
         if body.over > (m.overs_limit or 20):
             raise HTTPException(400, f"Over must be between 1 and {m.overs_limit or 20}")
-        inns = sim.get_innings_list(db, id)
+        inns = sim.get_innings_list(db, mid)
         current_inn = inns[-1].number if inns else 1
         target_inn = body.innings or current_inn
         if target_inn < current_inn:
             raise HTTPException(409, "Predictions are locked for completed innings")
-        all_balls = sim.get_balls(db, id)
+        all_balls = sim.get_balls(db, mid)
         if any(b.innings_number == target_inn and b.over >= body.over for b in all_balls):
             raise HTTPException(409, "Predictions are locked for this over")
 
         db.add(
             Prediction(
                 user_id=user.id,
-                match_id=id,
+                match_id=mid,
                 innings_number=target_inn,
                 over=body.over,
                 choice=body.choice,
@@ -447,14 +467,14 @@ async def predict(id: int, body: Predict, user: User = Depends(current_user), db
 
 
 @app.get("/api/matches/{id}/leaderboard")
-def leaderboard(id: int, db=Depends(get_db)):
-    get_match(db, id)
+def leaderboard(id: str, db=Depends(get_db)):
+    m = get_match(db, id)
     total = func.coalesce(func.sum(Prediction.points), 0)
     correct = func.count().filter(Prediction.points == 10)
     rows = db.execute(
         select(User.username, total, correct)
         .join(Prediction, Prediction.user_id == User.id)
-        .where(Prediction.match_id == id)
+        .where(Prediction.match_id == m.id)
         .group_by(User.id, User.username)
         .order_by(total.desc(), correct.desc(), User.username)
     )
@@ -465,13 +485,13 @@ def leaderboard(id: int, db=Depends(get_db)):
 
 
 @app.get("/api/matches/{id}/chat")
-def chat_history(id: int, limit: int = 100, db=Depends(get_db)):
-    get_match(db, id)
+def chat_history(id: str, limit: int = 100, db=Depends(get_db)):
+    m = get_match(db, id)
     limit = max(1, min(limit, 200))
     rows = db.execute(
         select(ChatMessage, User.username)
         .join(User, ChatMessage.user_id == User.id)
-        .where(ChatMessage.match_id == id)
+        .where(ChatMessage.match_id == m.id)
         .order_by(ChatMessage.id.desc())
         .limit(limit)
     ).all()
@@ -514,18 +534,18 @@ async def _process_chat(db, match_id: int, user: User, raw_text: str) -> dict:
 
 
 @app.post("/api/matches/{id}/chat", status_code=201)
-async def chat(id: int, body: Chat, user: User = Depends(current_user), db=Depends(get_db)):
-    get_match(db, id)
-    return await _process_chat(db, id, user, body.text)
+async def chat(id: str, body: Chat, user: User = Depends(current_user), db=Depends(get_db)):
+    m = get_match(db, id)
+    return await _process_chat(db, m.id, user, body.text)
 
 
 @app.post("/api/matches/{id}/ask")
-async def ask(id: int, body: Ask, user: User = Depends(current_user), db=Depends(get_db)):
+async def ask(id: str, body: Ask, user: User = Depends(current_user), db=Depends(get_db)):
     m = get_match(db, id)
     if not ai.is_configured():
         return {"answer": ai.UNKNOWN, "grounded": False, "ai_configured": False}
     detail = sim.build_match_detail(db, m)
-    all_balls = sim.get_balls(db, id)
+    all_balls = sim.get_balls(db, m.id)
     pmap = sim.player_names(db)
     recent_log = [
         f"Inn {b.innings_number} Ov {b.over} (#{b.seq}): {pmap.get(b.bowler_id)} to {pmap.get(b.striker_id)} - {b.commentary}"
@@ -579,35 +599,40 @@ async def ask(id: int, body: Ask, user: User = Depends(current_user), db=Depends
 
 
 @app.post("/api/matches/{id}/simulate", status_code=202)
-async def simulate(id: int, _=Depends(admin), db=Depends(get_db)):
-    if get_match(db, id).status == "completed":
+async def simulate(id: str, _=Depends(admin), db=Depends(get_db)):
+    m = get_match(db, id)
+    if m.status == "completed":
         raise HTTPException(409, "Match completed")
-    sim.start(id)
+    sim.start(m.id)
     return {"status": "started"}
 
 
 @app.post("/api/matches/{id}/pause")
-async def pause_simulation(id: int, _=Depends(admin), db=Depends(get_db)):
-    get_match(db, id)
-    paused = sim.pause(id)
+async def pause_simulation(id: str, _=Depends(admin), db=Depends(get_db)):
+    m = get_match(db, id)
+    paused = sim.pause(m.id)
     return {"status": "paused" if paused else "not_running"}
 
 
 @app.websocket("/ws")
-async def ws(socket: WebSocket, matchId: int, since: int = 0):
+async def ws(socket: WebSocket, matchId: str = "demo", since: int = 0):
     await socket.accept()
+    try:
+        mid = resolve_match_id(matchId)
+    except HTTPException:
+        return await socket.close(code=4404)
     with Session() as db:
-        if not db.get(Match, matchId):
+        if not db.get(Match, mid):
             return await socket.close(code=4404)
     queue: asyncio.Queue = asyncio.Queue()
-    sim.subscribers[matchId].add(queue)  # subscribe BEFORE replay: no gap
+    sim.subscribers[mid].add(queue)  # subscribe BEFORE replay: no gap
 
     async def flush():
         nonlocal since
         with Session() as db:
-            m = db.get(Match, matchId)
+            m = db.get(Match, mid)
             pmap = sim.player_names(db)
-            new_balls = [sim.ball_dict(b, pmap) for b in sim.get_balls(db, matchId, since)]
+            new_balls = [sim.ball_dict(b, pmap) for b in sim.get_balls(db, mid, since)]
             detail = sim.build_match_summary(db, m) if new_balls else None
         for b in new_balls:
             await socket.send_json({"type": "ball", "ball": b})
@@ -654,7 +679,7 @@ async def ws(socket: WebSocket, matchId: int, since: int = 0):
                         await socket.send_json({"type": "chat_error", "detail": "Authentication required to chat."})
                         continue
                     try:
-                        await _process_chat(db, matchId, user, raw_text)
+                        await _process_chat(db, mid, user, raw_text)
                     except HTTPException as exc:
                         await socket.send_json(
                             {"type": "chat_error", "status": exc.status_code, "detail": exc.detail}
@@ -672,4 +697,4 @@ async def ws(socket: WebSocket, matchId: int, since: int = 0):
         send_task.cancel()
         recv_task.cancel()
     finally:
-        sim.subscribers[matchId].discard(queue)
+        sim.subscribers[mid].discard(queue)

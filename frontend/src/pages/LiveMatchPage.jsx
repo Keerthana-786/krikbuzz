@@ -5,7 +5,9 @@ import {
   Award,
   BarChart3,
   Camera,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   Pause,
   Play,
   Sparkles,
@@ -31,7 +33,7 @@ import {
 export function LiveMatchPage() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const matchId = Number(id) || 1
+  const matchId = !id || id.toLowerCase() === 'demo' ? 1 : Number(id) || 1
   const { user } = useAuth()
 
   const [matches, setMatches] = useState([])
@@ -41,6 +43,7 @@ export function LiveMatchPage() {
   const [tab, setTab] = useState('commentary') // commentary | scorecard | overs
   const [activeInn, setActiveInn] = useState(1)
   const [cameraMode, setCameraMode] = useState('broadcast')
+  const [immersive, setImmersive] = useState(false)
   const [ballTriggerKey, setBallTriggerKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -200,7 +203,13 @@ export function LiveMatchPage() {
       )}
 
       {/* Interactive 3D Stadium Viewport + Floating Camera Switcher */}
-      <section className="relative h-[400px] sm:h-[480px] lg:h-[520px] overflow-hidden rounded-3xl border border-emerald-500/25 bg-[#050a14] shadow-2xl">
+      <section
+        className={
+          immersive
+            ? 'fixed inset-0 z-50 bg-[#050a14]'
+            : 'relative h-[400px] sm:h-[480px] lg:h-[520px] overflow-hidden rounded-3xl border border-amber-500/25 bg-[#050a14] shadow-2xl'
+        }
+      >
         <SceneShell
           camera={{ position: [14, 15, 34], fov: 46 }}
           fallback={<Default2DFallback title="3D Cricket Stadium" subtitle="Live 2D Broadcast Fallback" />}
@@ -231,13 +240,13 @@ export function LiveMatchPage() {
           </div>
         )}
 
-        {/* Camera Angle Controls */}
+        {/* Camera Angle Controls + Fullscreen Stadium Toggle */}
         <div className="absolute bottom-3 left-3 right-3 z-10 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800/90 bg-[#060c18]/80 px-3 py-2 backdrop-blur-xl">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            <Camera className="h-3.5 w-3.5 text-emerald-400" />
+            <Camera className="h-3.5 w-3.5 text-amber-400" />
             Camera
           </span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {Object.entries(CAMERA_PRESETS).map(([key, preset]) => (
               <button
                 key={key}
@@ -245,13 +254,22 @@ export function LiveMatchPage() {
                 onClick={() => setCameraMode(key)}
                 className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
                   cameraMode === key
-                    ? 'bg-emerald-500 text-slate-950 shadow'
+                    ? 'bg-amber-400 text-slate-950 shadow'
                     : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white'
                 }`}
               >
                 {preset.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setImmersive((v) => !v)}
+              title={immersive ? 'Exit Full-Screen Stadium' : 'Enter Full-Screen Stadium'}
+              className="ml-1 inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900/90 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:border-amber-400/60"
+            >
+              {immersive ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+              <span className="hidden sm:inline">{immersive ? 'Exit' : 'Fullscreen'}</span>
+            </button>
           </div>
         </div>
       </section>
