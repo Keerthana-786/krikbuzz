@@ -1,6 +1,3 @@
-import os
-os.environ.update(DATABASE_URL="sqlite:///./test.db", JWT_SECRET="t" * 40, GEMINI_API_KEY="")
-if os.path.exists("test.db"): os.remove("test.db")
 from fastapi.testclient import TestClient
 from app import logic, sim
 from app.core import Session

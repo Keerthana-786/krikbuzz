@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import bcrypt
@@ -20,6 +21,8 @@ def _normalize_db_url(raw: str) -> str:
 
 
 SECRET = os.environ["JWT_SECRET"]
+if len(SECRET) < 32 or SECRET.startswith("replace-with"):
+    logging.getLogger("boundaryverse").warning("JWT_SECRET is weak; use 32+ random characters")
 DATABASE_URL = _normalize_db_url(os.environ["DATABASE_URL"])
 
 _connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}

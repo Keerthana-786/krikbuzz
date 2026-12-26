@@ -1,35 +1,11 @@
 import os
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-os.environ.update(
-    DATABASE_URL="sqlite:///./test_suite.db",
-    JWT_SECRET="s" * 48,
-    ADMIN_EMAIL="admin@krikbuzz.test",
-    ADMIN_PASSWORD="AdminPassword123!",
-    GEMINI_API_KEY="",
-    GEMINI_MODEL="",
-    SIM_INTERVAL_SECONDS="0.05",
-)
-if os.path.exists("test_suite.db"):
-    os.remove("test_suite.db")
-
 from fastapi.testclient import TestClient
-import pytest
-from app import ai, logic, sim
-from app.core import Session, engine
-from app.main import app, seed
-from app.models import Base
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _clean_db_for_suite():
-    """Ensure a fresh seeded database even when pytest runs multiple test files in one process."""
-    Base.metadata.drop_all(engine)
-    seed()
-    sim.reset_rate_limits()
-    yield
+from app import ai, logic, sim, youtube
+from app.core import Session
+from app.main import app
 
 
 def _make_ball(bat_runs=0, extra_runs=0, extra_type=None, wicket=False, over=1, striker_id=1, bowler_id=7):
@@ -134,7 +110,7 @@ def test_full_api_flow_and_contracts():
         assert c.post("/api/auth/signup", json={"username": "alice", "email": "alice2@test.com", "password": "password123"}).status_code == 409
         assert c.post("/api/auth/login", json={"email": "alice@test.com", "password": "wrongpassword"}).status_code == 401
 
-        login_admin = c.post("/api/auth/login", json={"email": "admin@krikbuzz.test", "password": "AdminPassword123!"})
+        login_admin = c.post("/api/auth/login", json={"email": "admin@boundaryverse.test", "password": "AdminPassword123!"})
         assert login_admin.status_code == 200
         admin_tok = login_admin.json()["token"]
 
@@ -225,7 +201,7 @@ def test_gemini_mocked_ask_and_moderation():
 
             captured = {}
 
-            async def fake_gemini(prompt):
+            async def fake_gemini(prompt, **_):
                 captured["prompt"] = prompt
                 return "Based on the match data, 4 runs were scored in over 1."
 
@@ -292,7 +268,9 @@ def test_demo_match_id_and_youtube_videos():
             assert len(v["official_channels"]) >= 2
 
         # Manual YOUTUBE_VIDEO_URLS parses valid YouTube URLs/IDs
-        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}):
+        with patch.dict(os.environ, {"YOUTUBE_API_KEY": "", "YOUTUBE_VIDEO_URLS": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}), patch.object(
+            youtube, "_cached", new=AsyncMock(return_value={"title": "T", "author_name": "A"})
+        ):
             vm = c.get("/api/videos").json()
             assert vm["configured"] is True
             assert vm["mode"] == "manual"

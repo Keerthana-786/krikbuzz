@@ -104,6 +104,22 @@ def build_scorecard(balls, batting_squad, bowling_squad, player_map: dict[int, s
     extras = {"total": 0, "wides": 0, "noballs": 0}
     fow = []
     overs_map: dict[int, dict] = {}
+    # Balls record only the striker, so replay the same order rules as state() for the pair.
+    names = [p.name for p in batting_squad]
+    striker, other = 0, 1
+    partnerships = []
+    stand = {"runs": 0, "balls": 0}
+
+    def close_stand(unbroken: bool):
+        partnerships.append(
+            {
+                "wicket": running_wkts + 1 if unbroken else running_wkts,
+                "batters": [names[i] for i in sorted({striker, other}) if i < len(names)],
+                **stand,
+                "unbroken": unbroken,
+            }
+        )
+
     running_runs = 0
     running_wkts = 0
     running_legal = 0
@@ -147,8 +163,15 @@ def build_scorecard(balls, batting_squad, bowling_squad, player_map: dict[int, s
             if b.wicket:
                 bws["wickets"] += 1
 
+        stand["runs"] += total_b
+        if b.extra_type != "wide":
+            stand["balls"] += 1
+
         if b.wicket:
             running_wkts += 1
+            close_stand(unbroken=False)
+            stand = {"runs": 0, "balls": 0}
+            striker = min(running_wkts + 1, 10)
             fow.append(
                 {
                     "wicket": running_wkts,
@@ -157,6 +180,11 @@ def build_scorecard(balls, batting_squad, bowling_squad, player_map: dict[int, s
                     "batter": player_map.get(b.striker_id, f"Player {b.striker_id}"),
                 }
             )
+
+        if b.bat_runs % 2:
+            striker, other = other, striker
+        if is_legal and running_legal % 6 == 0:
+            striker, other = other, striker
 
         ov = overs_map.setdefault(
             b.over,
@@ -177,6 +205,12 @@ def build_scorecard(balls, batting_squad, bowling_squad, player_map: dict[int, s
         ov["deliveries"].append(ball_label(b))
         if ov["legal_balls"] >= 6:
             ov["complete"] = True
+        ov["cumulative_runs"] = running_runs
+        ov["cumulative_wickets"] = running_wkts
+        ov["run_rate"] = round(running_runs * 6 / running_legal, 2) if running_legal else 0.0
+
+    if balls and running_wkts < 10 and stand["balls"] + stand["runs"] > 0:
+        close_stand(unbroken=True)
 
     batting = []
     for p in batting_squad:
@@ -229,6 +263,7 @@ def build_scorecard(balls, batting_squad, bowling_squad, player_map: dict[int, s
         "extras": extras,
         "fall_of_wickets": fow,
         "overs_breakdown": overs_breakdown,
+        "partnerships": partnerships,
     }
 
 

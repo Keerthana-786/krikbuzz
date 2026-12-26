@@ -1,22 +1,33 @@
 import asyncio
+import json
+import logging
 import os
 import random
 import time
 from collections import defaultdict, deque
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from . import ai, logic
 from .core import Session
-from .models import Ball, Innings, Match, OverCommentary, Player, Prediction, Team, iso_utc
+from .models import Ball, DemoMatch, Innings, Match, OverCommentary, Player, Prediction, Team, iso_utc, now
+
+logger = logging.getLogger("boundaryverse.sim")
 
 subscribers: dict[int, set[asyncio.Queue]] = defaultdict(set)  # match_id -> queues
 tasks: dict[int, asyncio.Task] = {}
 _locks: dict[int, asyncio.Lock] = {}
-_rate_buckets: dict[int, deque[float]] = defaultdict(deque)
+_rate_buckets: dict[object, deque[float]] = defaultdict(deque)
 
 RATE_LIMIT_MAX = int(os.getenv("CHAT_RATE_LIMIT_MAX", "5"))
 RATE_LIMIT_WINDOW = float(os.getenv("CHAT_RATE_LIMIT_WINDOW", "10"))
-SIM_INTERVAL = float(os.getenv("SIM_INTERVAL_SECONDS", "2.5"))
+ASK_LIMIT_MAX = int(os.getenv("ASK_RATE_LIMIT_MAX", "8"))
+ASK_LIMIT_WINDOW = 60.0
+# The spec requires at least one delivery every 3 seconds, so a slower setting is clamped.
+SIM_INTERVAL = min(2.9, max(0.01, float(os.getenv("SIM_INTERVAL_SECONDS", "2.5"))))
+DEMO_BREAK = float(os.getenv("DEMO_BREAK_SECONDS", "15"))
+DEMO_LISTED = 3  # recent demo cycles shown in GET /api/matches; older ones stay in the database
+AI_COMMENTARY_PER_MINUTE = int(os.getenv("AI_COMMENTARY_PER_MINUTE", "8"))
+QUEUE_SIZE = 512
 
 
 def get_lock(mid: int) -> asyncio.Lock:
@@ -26,17 +37,20 @@ def get_lock(mid: int) -> asyncio.Lock:
 
 
 def publish(mid: int, event: dict):
-    for q in list(subscribers[mid]):
+    for q in list(subscribers.get(mid, ())):
         try:
             q.put_nowait(event)
         except asyncio.QueueFull:
-            pass
+            pass  # a stalled client; missed balls are replayed from the database on the next seq gap
 
 
-def check_rate_limit(user_id: int, limit: int = RATE_LIMIT_MAX, window: float = RATE_LIMIT_WINDOW) -> tuple[bool, float]:
+def check_rate_limit(key, limit: int = RATE_LIMIT_MAX, window: float = RATE_LIMIT_WINDOW) -> tuple[bool, float]:
     """Sliding window rate limit: returns (allowed, retry_after_seconds)."""
     now_ts = time.monotonic()
-    dq = _rate_buckets[user_id]
+    if len(_rate_buckets) > 10_000:  # bound memory: forget keys idle for longer than any window
+        for k in [k for k, d in _rate_buckets.items() if not d or d[-1] < now_ts - 600]:
+            del _rate_buckets[k]
+    dq = _rate_buckets[key]
     cutoff = now_ts - window
     while dq and dq[0] <= cutoff:
         dq.popleft()
@@ -94,6 +108,43 @@ def is_running(mid: int) -> bool:
 
 def _bowling_team_id(match: Match, batting_team_id: int) -> int:
     return match.team_b_id if batting_team_id == match.team_a_id else match.team_a_id
+
+
+def demo_match_id(db) -> int | None:
+    """The match the public `demo` id currently points at."""
+    return db.scalar(select(DemoMatch.match_id).order_by(DemoMatch.cycle.desc()).limit(1))
+
+
+def visible_matches(db) -> list[Match]:
+    """All fixtures, but only the most recent demo cycles, so the list stays bounded."""
+    old = select(DemoMatch.match_id).order_by(DemoMatch.cycle.desc()).offset(DEMO_LISTED)
+    if db.bind.dialect.name == "sqlite":
+        old = old.limit(-1)
+    hidden = set(db.scalars(old))
+    return [m for m in db.scalars(select(Match).order_by(Match.id)) if m.id not in hidden]
+
+
+def create_next_demo(db) -> int:
+    """Open a new demo match. Earlier cycles keep every ball, so no history is rewritten."""
+    cycle = (db.scalar(select(func.max(DemoMatch.cycle))) or 0) + 1
+    teams = db.scalars(select(Team).order_by(Team.id)).all()
+    a = teams[(cycle * 2 - 2) % len(teams)]
+    b = teams[(cycle * 2 - 1 + (cycle - 1) // (len(teams) // 2) * 2) % len(teams)]
+    m = Match(
+        team_a_id=a.id,
+        team_b_id=b.id,
+        title=f"Premier T20 Showcase — Demo {cycle}",
+        venue="BOUNDARYVERSE Arena",
+        format="T20",
+        overs_limit=20,
+        scheduled_at=now(),
+    )
+    db.add(m)
+    db.flush()
+    db.add(Innings(match_id=m.id, number=1, batting_team_id=a.id))
+    db.add(DemoMatch(cycle=cycle, match_id=m.id))
+    db.commit()
+    return m.id
 
 
 def bowl(db, mid: int, forced_outcome: dict | None = None):
@@ -256,8 +307,15 @@ def bowl(db, mid: int, forced_outcome: dict | None = None):
     return ball, after, over_done, innings_transition
 
 
+def _want_ai_commentary(mid: int) -> bool:
+    """Spend AI tokens only when someone is watching, and within a per-minute budget."""
+    if not ai.is_configured() or not subscribers.get(mid):
+        return False
+    return check_rate_limit("ai-commentary", AI_COMMENTARY_PER_MINUTE, 60.0)[0]
+
+
 async def commentate_over(mid: int, innings_number: int, over: int):
-    if not ai.is_configured():
+    if not _want_ai_commentary(mid):
         return
     with Session() as db:
         pmap = player_names(db)
@@ -291,7 +349,7 @@ async def commentate_over(mid: int, innings_number: int, over: int):
     text = await ai.gemini(
         ai.RULE
         + "Write exactly two crisp, energetic sentences of cricket broadcast commentary summarizing this over. "
-        f"Reference only players and events in DATA.\nDATA: {summary_data}"
+        f"Reference only players and events in DATA.\nDATA: {json.dumps(summary_data)}"
     )
     if text:
         with Session() as db:
@@ -326,7 +384,7 @@ async def commentate_over(mid: int, innings_number: int, over: int):
 
 
 async def commentate_key_ball(mid: int, ball_seq: int):
-    if not ai.is_configured():
+    if not _want_ai_commentary(mid):
         return
     with Session() as db:
         ball = db.scalar(select(Ball).where(Ball.match_id == mid, Ball.seq == ball_seq))
@@ -345,7 +403,7 @@ async def commentate_key_ball(mid: int, ball_seq: int):
     text = await ai.gemini(
         ai.RULE
         + "Write one punchy cricket commentary line (max 22 words) reacting to this key delivery. "
-        f"DATA: {data}"
+        f"DATA: {json.dumps(data)}"
     )
     if text:
         with Session() as db:
@@ -356,52 +414,75 @@ async def commentate_key_ball(mid: int, ball_seq: int):
         publish(mid, {"type": "ball_ai_commentary", "seq": ball_seq, "text": text})
 
 
+def _step(mid: int):
+    """Bowl one ball and build its broadcast payload. Returns None once the match is over."""
+    with Session() as db:
+        result = bowl(db, mid)
+        if result is None:
+            if db.get(Match, mid).status == "completed":
+                return None
+            raise SQLAlchemyError("delivery was not persisted")  # seq collision: retry
+        ball, _, over_done, transition = result
+        pmap = player_names(db, [ball.striker_id, ball.bowler_id])
+        return ball, ball_dict(ball, pmap), build_match_summary(db, db.get(Match, mid)), over_done, transition
+
+
+async def _bowl_match(mid: int, background: set[asyncio.Task]):
+    def spawn(coro):
+        t = asyncio.create_task(coro)
+        background.add(t)
+        t.add_done_callback(background.discard)
+
+    loop = asyncio.get_running_loop()
+    failures = 0
+    while True:
+        # Deadline-based pacing: processing time never stretches the gap between balls.
+        deadline = loop.time() + SIM_INTERVAL
+        try:
+            async with get_lock(mid):
+                step = _step(mid)
+            failures = 0
+        except SQLAlchemyError as exc:
+            failures += 1
+            logger.warning("Simulator step failed for match %s (%s); retrying", mid, type(exc).__name__)
+            await asyncio.sleep(min(30, SIM_INTERVAL * failures))
+            continue
+        if step is None:
+            return
+        ball, payload, match_summary, over_done, transition = step
+        publish(mid, {"type": "ball", "ball": payload, "score": match_summary["score"], "match": match_summary})
+        if over_done:
+            publish(mid, {"type": "over_complete", "innings": ball.innings_number, "over": ball.over})
+            spawn(commentate_over(mid, ball.innings_number, ball.over))
+        if transition:
+            publish(mid, {"type": "innings_transition", "transition": transition})
+        if ball.wicket or ball.bat_runs in (4, 6):
+            spawn(commentate_key_ball(mid, ball.seq))
+        if transition and transition.get("completed"):
+            return
+        await asyncio.sleep(max(0, deadline - loop.time()))
+
+
 async def run(mid: int):
     background: set[asyncio.Task] = set()
-    lock = get_lock(mid)
     try:
-        while True:
-            async with lock:
-                with Session() as db:
-                    result = bowl(db, mid)
-                    if result:
-                        ball, score, over_done, transition = result
-                        pmap = player_names(db, [ball.striker_id, ball.bowler_id])
-                        b_payload = ball_dict(ball, pmap)
-                        match_obj = db.get(Match, mid)
-                        match_summary = build_match_summary(db, match_obj)
-                    else:
-                        b_payload = match_summary = None
-            if not result:
-                break
-            ball, score, over_done, transition = result
-            publish(
-                mid,
-                {
-                    "type": "ball",
-                    "ball": b_payload,
-                    "score": match_summary["score"],
-                    "match": match_summary,
-                },
-            )
-            if transition:
-                publish(mid, {"type": "innings_transition", "transition": transition})
-            if ball.wicket or ball.bat_runs in (4, 6):
-                t_ball = asyncio.create_task(commentate_key_ball(mid, ball.seq))
-                background.add(t_ball)
-                t_ball.add_done_callback(background.discard)
-            if over_done:
-                t_over = asyncio.create_task(commentate_over(mid, ball.innings_number, ball.over))
-                background.add(t_over)
-                t_over.add_done_callback(background.discard)
-            if transition and transition.get("completed"):
-                break
-            await asyncio.sleep(SIM_INTERVAL)
+        await _bowl_match(mid, background)
         if background:
             await asyncio.gather(*background, return_exceptions=True)
+        with Session() as db:
+            is_current_demo = demo_match_id(db) == mid
+        if is_current_demo:
+            await asyncio.sleep(DEMO_BREAK)
+            with Session() as db:
+                next_id = create_next_demo(db)
+            start(next_id)
+            publish(mid, {"type": "match_rollover", "match_id": next_id})
     except asyncio.CancelledError:
         for t in list(background):
             t.cancel()
+        raise
+    except Exception:
+        logger.exception("Simulator for match %s stopped unexpectedly", mid)
         raise
 
 
@@ -410,12 +491,71 @@ def start(mid: int):
         tasks[mid] = asyncio.create_task(run(mid))
 
 
+def start_demo() -> int:
+    """Resume the current demo match, or open the next one if it has finished."""
+    with Session() as db:
+        mid = demo_match_id(db)
+        if mid is None or db.get(Match, mid).status == "completed":
+            mid = create_next_demo(db)
+    start(mid)
+    return mid
+
+
 def pause(mid: int) -> bool:
     t = tasks.get(mid)
     if t and not t.done():
         t.cancel()
         return True
     return False
+
+
+def _at_the_crease(db, m: Match, inns: list[Innings], all_balls: list[Ball]):
+    """Current pair and bowler, derived from the latest innings' ball records."""
+    if not inns:
+        return [], None
+    inn = inns[-1]
+    balls = [b for b in all_balls if b.innings_id == inn.id]
+    s = logic.state(balls, overs_limit=m.overs_limit or 20, target=inn.target)
+    bat_sq = squad(db, inn.batting_team_id)
+    bowl_sq = squad(db, _bowling_team_id(m, inn.batting_team_id))
+    card = logic.build_scorecard(balls, bat_sq, bowl_sq, {})
+    bat_map = {x["player_id"]: x for x in card["batting"]}
+    bowl_map = {x["player_id"]: x for x in card["bowling"]}
+
+    batsmen = []
+    pair = {"striker": s["striker"], "non_striker": s["non_striker"]}
+    if pair["striker"] == pair["non_striker"]:
+        pair.pop("non_striker")  # all out: only one batter is left
+    for role, idx in pair.items():
+        if idx < len(bat_sq):
+            p = bat_sq[idx]
+            st = bat_map.get(p.id, {})
+            batsmen.append(
+                {
+                    "player_id": p.id,
+                    "name": p.name,
+                    "role": role,
+                    **{k: st.get(k, 0) for k in ("runs", "balls", "fours", "sixes")},
+                    "strike_rate": st.get("strike_rate", 0.0),
+                }
+            )
+    # Mid-over (and at the end of an innings) show who actually bowled, otherwise who is next.
+    if balls and (s["complete"] or s["legal_balls"] % 6 or balls[-1].extra_type):
+        bowler = next((p for p in bowl_sq if p.id == balls[-1].bowler_id), None)
+    else:
+        idx = min(6 + (s["legal_balls"] // 6) % 5, len(bowl_sq) - 1)
+        bowler = bowl_sq[idx] if idx >= 0 else None
+    if not bowler:
+        return batsmen, None
+    st = bowl_map.get(bowler.id, {})
+    return batsmen, {
+        "player_id": bowler.id,
+        "name": bowler.name,
+        "overs": st.get("overs", "0.0"),
+        "runs": st.get("runs", 0),
+        "wickets": st.get("wickets", 0),
+        "economy": st.get("economy", 0.0),
+    }
 
 
 def build_match_summary(db, m: Match) -> dict:
@@ -440,6 +580,8 @@ def build_match_summary(db, m: Match) -> dict:
             }
         )
 
+    is_demo = demo_match_id(db) == m.id
+    current_batsmen, current_bowler = _at_the_crease(db, m, inns, all_balls)
     current_score = (
         innings_scores[-1]["score"]
         if innings_scores
@@ -452,7 +594,8 @@ def build_match_summary(db, m: Match) -> dict:
 
     return {
         "id": m.id,
-        "slug": "demo" if m.id == 1 else str(m.id),
+        "slug": "demo" if is_demo else str(m.id),
+        "simulated": True,  # every delivery on this platform comes from the simulator
         "team_a": team_a.name,
         "team_b": team_b.name,
         "team_a_short": team_a.short_name or team_a.name[:3].upper(),
@@ -470,6 +613,8 @@ def build_match_summary(db, m: Match) -> dict:
         "total_balls": len(all_balls),
         "simulating": is_running(m.id),
         "score": current_score,
+        "current_batsmen": current_batsmen,
+        "current_bowler": current_bowler,
     }
 
 
@@ -481,8 +626,6 @@ def build_match_detail(db, m: Match) -> dict:
     overs_limit = m.overs_limit or 20
 
     innings_details = []
-    current_batsmen = []
-    current_bowler = None
 
     for inn in inns:
         iballs = [b for b in all_balls if b.innings_id == inn.id]
@@ -507,45 +650,6 @@ def build_match_detail(db, m: Match) -> dict:
             }
         )
 
-    if innings_details and inns:
-        latest_inn = inns[-1]
-        latest_d = innings_details[-1]
-        latest_s = latest_d["score"]
-        bat_sq = squad(db, latest_inn.batting_team_id)
-        bowl_sq = squad(db, _bowling_team_id(m, latest_inn.batting_team_id))
-        bat_map = {x["player_id"]: x for x in latest_d["batting"]}
-        bowl_map = {x["player_id"]: x for x in latest_d["bowling"]}
-
-        for role_label, idx in (("striker", latest_s["striker"]), ("non_striker", latest_s["non_striker"])):
-            if 0 <= idx < len(bat_sq):
-                p = bat_sq[idx]
-                st = bat_map.get(p.id, {"runs": 0, "balls": 0, "fours": 0, "sixes": 0, "strike_rate": 0.0, "out": False})
-                current_batsmen.append(
-                    {
-                        "player_id": p.id,
-                        "name": p.name,
-                        "role": role_label,
-                        "runs": st["runs"],
-                        "balls": st["balls"],
-                        "fours": st["fours"],
-                        "sixes": st["sixes"],
-                        "strike_rate": st["strike_rate"],
-                    }
-                )
-        next_over = latest_s["legal_balls"] // 6 + 1
-        b_idx = min(6 + (next_over - 1) % 5, len(bowl_sq) - 1)
-        if 0 <= b_idx < len(bowl_sq):
-            bp = bowl_sq[b_idx]
-            bst = bowl_map.get(bp.id, {"overs": "0.0", "runs": 0, "wickets": 0, "economy": 0.0})
-            current_bowler = {
-                "player_id": bp.id,
-                "name": bp.name,
-                "overs": bst["overs"],
-                "runs": bst["runs"],
-                "wickets": bst["wickets"],
-                "economy": bst["economy"],
-            }
-
     over_comms = db.scalars(
         select(OverCommentary)
         .where(OverCommentary.match_id == m.id)
@@ -555,8 +659,6 @@ def build_match_detail(db, m: Match) -> dict:
     return {
         **summary,
         "innings": innings_details,
-        "current_batsmen": current_batsmen,
-        "current_bowler": current_bowler,
         "over_commentaries": [
             {
                 "id": oc.id,

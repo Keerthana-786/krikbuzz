@@ -1,17 +1,20 @@
 import asyncio
+import json
+import math
 import os
 import random
+import unicodedata
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Literal
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from typing import Annotated, Literal
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from . import ai, logic, sim, youtube
 from .core import Session, admin, check_pw, current_user, decode_user, engine, get_db, hash_pw, token
-from .models import Base, ChatMessage, Innings, Match, Player, Prediction, Team, User, iso_utc
+from .models import Ball, Base, ChatMessage, DemoMatch, Innings, Match, Player, Prediction, Team, User, iso_utc
 
 TEAM_ROSTERS = {
     "Chennai Comets": (
@@ -241,10 +244,17 @@ def seed():
         else:
             db.commit()
 
+        # Fresh database, or one created before the continuous demo existed.
+        if not db.scalar(select(DemoMatch)) and db.get(Match, 1):
+            db.add(DemoMatch(cycle=1, match_id=1))
+            db.commit()
+
 
 @asynccontextmanager
 async def lifespan(_):
     seed()
+    if os.getenv("DEMO_AUTOSTART", "1") != "0":
+        sim.start_demo()
     yield
     for t in sim.tasks.values():
         t.cancel()
@@ -280,30 +290,40 @@ class Predict(BaseModel):
     innings: int | None = Field(default=None, ge=1, le=2)
 
 
+def clean_text(raw: str) -> str:
+    """Drop control and invisible formatting characters (bidi overrides, zero-width) from user text.
+
+    Text is stored verbatim otherwise; React escapes it on render, so HTML is never interpreted.
+    """
+    kept = "".join(c for c in raw if c == "\u200d" or unicodedata.category(c) not in ("Cc", "Cf") or c in "\n\t")
+    return " ".join(kept.split())
+
+
+def _require_text(raw: str) -> str:
+    text = clean_text(raw)
+    if not text:
+        raise ValueError("must contain visible text")
+    return text
+
+
+UserText = Annotated[str, Field(min_length=1, max_length=300), AfterValidator(_require_text)]
+
+
 class Chat(BaseModel):
-    text: str = Field(min_length=1, max_length=300)
+    text: UserText
 
 
 class Ask(BaseModel):
-    question: str = Field(min_length=1, max_length=300)
+    question: UserText
 
 
-def resolve_match_id(raw_id: str) -> int:
+def get_match(db, raw_id: int | str) -> Match:
     val = str(raw_id).strip().lower()
     if val == "demo":
-        return 1
-    try:
-        mid = int(val)
-    except ValueError:
-        raise HTTPException(404, "Match not found")
-    if mid < 1:
-        raise HTTPException(404, "Match not found")
-    return mid
-
-
-def get_match(db, mid: int | str) -> Match:
-    resolved = resolve_match_id(mid) if not isinstance(mid, int) else mid
-    m = db.get(Match, resolved)
+        mid = sim.demo_match_id(db)
+    else:
+        mid = int(val) if val.isascii() and val.isdigit() and len(val) < 10 else None
+    m = db.get(Match, mid) if mid else None
     if not m:
         raise HTTPException(404, "Match not found")
     return m
@@ -311,6 +331,9 @@ def get_match(db, mid: int | str) -> Match:
 
 def summary(db, m: Match) -> dict:
     return sim.build_match_summary(db, m)
+
+
+_DUMMY_HASH = hash_pw("not-a-real-password")
 
 
 def auth_response(u: User) -> dict:
@@ -342,9 +365,15 @@ def signup(body: Signup, db=Depends(get_db)):
 
 
 @app.post("/api/auth/login")
-def login(body: Login, db=Depends(get_db)):
-    u = db.scalar(select(User).where(User.email == body.email.strip().lower()))
-    if not u or not check_pw(body.password, u.password_hash):
+def login(body: Login, request: Request, db=Depends(get_db)):
+    email = body.email.strip().lower()
+    u = db.scalar(select(User).where(User.email == email))
+    # Always run one bcrypt check so response time does not reveal whether the email exists.
+    ok = check_pw(body.password, u.password_hash if u else _DUMMY_HASH)
+    if not u or not ok:
+        source = request.client.host if request.client else "?"
+        if not sim.check_rate_limit(("login", source, email), 10, 300)[0]:
+            raise HTTPException(429, "Too many failed sign-in attempts. Try again in a few minutes.")
         raise HTTPException(401, "Wrong email or password")
     return auth_response(u)
 
@@ -373,13 +402,13 @@ def me(user: User = Depends(current_user), db=Depends(get_db)):
 
 
 @app.get("/api/videos")
-async def videos(category: str = "featured", limit: int = 8):
+async def videos(category: str = "featured", limit: Annotated[int, Query(ge=1, le=24)] = 12):
     return await youtube.fetch_videos(category=category, max_results=limit)
 
 
 @app.get("/api/matches")
 def matches(db=Depends(get_db)):
-    return [summary(db, m) for m in db.scalars(select(Match).order_by(Match.id))]
+    return [summary(db, m) for m in sim.visible_matches(db)]
 
 
 @app.get("/api/matches/{id}")
@@ -389,7 +418,7 @@ def match_detail(id: str, db=Depends(get_db)):
 
 
 @app.get("/api/matches/{id}/balls")
-def balls(id: str, since: int = 0, db=Depends(get_db)):
+def balls(id: str, since: Annotated[int, Query(ge=0)] = 0, db=Depends(get_db)):
     m = get_match(db, id)
     pmap = sim.player_names(db)
     return [sim.ball_dict(b, pmap) for b in sim.get_balls(db, m.id, since)]
@@ -404,17 +433,20 @@ def my_predictions(id: str, user: User = Depends(current_user), db=Depends(get_d
         .order_by(Prediction.innings_number, Prediction.over)
     ).all()
     all_balls = sim.get_balls(db, m.id)
+    latest_innings = max((i.number for i in sim.get_innings_list(db, m.id)), default=1)
     out = []
     for p in preds:
         ov_balls = [b for b in all_balls if b.innings_number == p.innings_number and b.over == p.over]
         ov_runs = sum(b.bat_runs + b.extra_runs for b in ov_balls) if p.points is not None else None
+        # An innings can end early (all out / target chased); that over will never be bowled.
+        closed = m.status == "completed" or p.innings_number < latest_innings
         out.append(
             {
                 "id": p.id,
                 "innings": p.innings_number,
                 "over": p.over,
                 "choice": p.choice,
-                "status": "scored" if p.points is not None else "pending",
+                "status": "scored" if p.points is not None else "not_bowled" if closed else "pending",
                 "points": p.points,
                 "actual_runs": ov_runs,
                 "actual_bucket": logic.bucket(ov_runs) if ov_runs is not None else None,
@@ -427,9 +459,10 @@ def my_predictions(id: str, user: User = Depends(current_user), db=Depends(get_d
 # async + per-match lock so lock checks cannot interleave with simulator writes
 @app.post("/api/matches/{id}/predictions", status_code=201)
 async def predict(id: str, body: Predict, user: User = Depends(current_user), db=Depends(get_db)):
-    mid = resolve_match_id(id)
+    mid = get_match(db, id).id
     async with sim.get_lock(mid):
         m = get_match(db, mid)
+        db.refresh(m)  # the simulator may have moved on while we waited for the lock
         if m.status == "completed":
             raise HTTPException(409, "Match is already completed")
         if body.over > (m.overs_limit or 20):
@@ -484,6 +517,33 @@ def leaderboard(id: str, db=Depends(get_db)):
     ]
 
 
+@app.get("/api/leaderboard")
+def overall_leaderboard(limit: Annotated[int, Query(ge=1, le=200)] = 100, db=Depends(get_db)):
+    """All-time standings across every match, including each demo cycle."""
+    total = func.coalesce(func.sum(Prediction.points), 0)
+    correct = func.count().filter(Prediction.points == 10)
+    settled = func.count(Prediction.points)
+    rows = db.execute(
+        select(User.username, total, correct, settled, User.created_at)
+        .join(Prediction, Prediction.user_id == User.id)
+        .group_by(User.id, User.username, User.created_at)
+        .order_by(total.desc(), correct.desc(), User.username)
+        .limit(limit)
+    )
+    return [
+        {
+            "rank": i,
+            "username": n,
+            "points": int(p),
+            "correct": int(c),
+            "settled": int(st),
+            "accuracy": round(100 * c / st) if st else None,
+            "member_since": iso_utc(joined),
+        }
+        for i, (n, p, c, st, joined) in enumerate(rows, 1)
+    ]
+
+
 @app.get("/api/matches/{id}/chat")
 def chat_history(id: str, limit: int = 100, db=Depends(get_db)):
     m = get_match(db, id)
@@ -508,26 +568,30 @@ def chat_history(id: str, limit: int = 100, db=Depends(get_db)):
 
 
 async def _process_chat(db, match_id: int, user: User, raw_text: str) -> dict:
-    text = raw_text.strip()
-    if not text:
-        raise HTTPException(422, "Message cannot be empty")
-    allowed_rate, retry_after = sim.check_rate_limit(user.id)
+    text = clean_text(raw_text)
+    if not text or len(text) > 300:
+        raise HTTPException(422, "Message must be between 1 and 300 characters")
+    user_id, username = user.id, user.username
+    allowed_rate, retry_after = sim.check_rate_limit(user_id)
     if not allowed_rate:
         raise HTTPException(
             429,
             f"Rate limit exceeded (max {sim.RATE_LIMIT_MAX} messages per {int(sim.RATE_LIMIT_WINDOW)}s). Try again in {retry_after}s.",
+            headers={"Retry-After": str(math.ceil(retry_after))},
         )
-    allowed_mod, reason = await ai.moderate(text)
+    db.close()  # do not hold a pooled connection while waiting on the AI provider
+    allowed_mod, reason, checked_by = await ai.moderate(text)
     if not allowed_mod:
         raise HTTPException(422, f"Message blocked by moderation: {reason}")
-    msg = ChatMessage(user_id=user.id, match_id=match_id, text=text)
+    msg = ChatMessage(user_id=user_id, match_id=match_id, text=text)
     db.add(msg)
     db.commit()
     out = {
         "id": msg.id,
-        "username": user.username,
+        "username": username,
         "text": msg.text,
         "created_at": iso_utc(msg.created_at),
+        "moderated_by": checked_by,
     }
     sim.publish(match_id, {"type": "chat", "message": out})
     return out
@@ -542,9 +606,17 @@ async def chat(id: str, body: Chat, user: User = Depends(current_user), db=Depen
 @app.post("/api/matches/{id}/ask")
 async def ask(id: str, body: Ask, user: User = Depends(current_user), db=Depends(get_db)):
     m = get_match(db, id)
-    if not ai.is_configured():
-        return {"answer": ai.UNKNOWN, "grounded": False, "ai_configured": False}
+    allowed, retry_after = sim.check_rate_limit(("ask", user.id), sim.ASK_LIMIT_MAX, sim.ASK_LIMIT_WINDOW)
+    if not allowed:
+        raise HTTPException(
+            429,
+            f"You can ask {sim.ASK_LIMIT_MAX} questions per minute. Try again in {math.ceil(retry_after)}s.",
+            headers={"Retry-After": str(math.ceil(retry_after))},
+        )
     detail = sim.build_match_detail(db, m)
+    fallback = {"answer": ai.scoreboard_answer(detail), "grounded": False, "ai_configured": ai.is_configured()}
+    if not ai.is_configured():
+        return fallback
     all_balls = sim.get_balls(db, m.id)
     pmap = sim.player_names(db)
     recent_log = [
@@ -575,7 +647,10 @@ async def ask(id: str, body: Ask, user: User = Depends(current_user), db=Depends
                 "batting_scorecard": inn["batting"],
                 "bowling_scorecard": inn["bowling"],
                 "fall_of_wickets": inn["fall_of_wickets"],
-                "overs_summary": inn["overs_breakdown"],
+                "partnerships": inn["partnerships"],
+                "overs_summary": [
+                    {k: o[k] for k in ("over", "runs", "wickets", "cumulative_runs")} for o in inn["overs_breakdown"]
+                ],
             }
             for inn in detail["innings"]
         ],
@@ -583,6 +658,8 @@ async def ask(id: str, body: Ask, user: User = Depends(current_user), db=Depends
         "current_bowler": detail["current_bowler"],
         "recent_deliveries": recent_log,
     }
+    compact = json.dumps(data, separators=(",", ":"))
+    db.close()  # release the pooled connection before the slow provider call
     answer = await ai.gemini(
         ai.RULE
         + "\nFormatting & Grounding Rules:\n"
@@ -591,20 +668,24 @@ async def ask(id: str, body: Ask, user: User = Depends(current_user), db=Depends
         + "- Highlight key numbers (runs, wickets, run rate, overs).\n"
         + "- If asked when a match starts: if status is 'completed', state that the match has already finished and give the result if present; otherwise quote `scheduled_at_utc` (include UTC timezone). Never invent a start time.\n"
         + "- Distinguish clearly between missing/unavailable data in DATA and an invalid premise.\n"
-        + f"\nDATA:\n{data}\n\nQUESTION: {body.question!r}"
+        + f"\nDATA:\n{compact}\n\nQUESTION: {body.question!r}"
     )
     if not answer:
-        return {"answer": ai.UNKNOWN, "grounded": False, "ai_configured": True}
+        return fallback
     return {"answer": answer, "grounded": True, "ai_configured": True}
 
 
 @app.post("/api/matches/{id}/simulate", status_code=202)
 async def simulate(id: str, _=Depends(admin), db=Depends(get_db)):
     m = get_match(db, id)
+    if m.id == sim.demo_match_id(db):
+        if sim.is_running(m.id):  # includes the short break between demo matches
+            return {"status": "started", "match_id": m.id}
+        return {"status": "started", "match_id": sim.start_demo()}
     if m.status == "completed":
         raise HTTPException(409, "Match completed")
     sim.start(m.id)
-    return {"status": "started"}
+    return {"status": "started", "match_id": m.id}
 
 
 @app.post("/api/matches/{id}/pause")
@@ -617,14 +698,15 @@ async def pause_simulation(id: str, _=Depends(admin), db=Depends(get_db)):
 @app.websocket("/ws")
 async def ws(socket: WebSocket, matchId: str = "demo", since: int = 0):
     await socket.accept()
-    try:
-        mid = resolve_match_id(matchId)
-    except HTTPException:
-        return await socket.close(code=4404)
     with Session() as db:
-        if not db.get(Match, mid):
+        try:
+            mid = get_match(db, matchId).id
+        except HTTPException:
             return await socket.close(code=4404)
-    queue: asyncio.Queue = asyncio.Queue()
+        last_seq = db.scalar(select(func.max(Ball.seq)).where(Ball.match_id == mid)) or 0
+    if not 0 <= since <= last_seq:
+        since = 0  # cursor from another match (the demo rolled over): replay this one in full
+    queue: asyncio.Queue = asyncio.Queue(maxsize=sim.QUEUE_SIZE)
     sim.subscribers[mid].add(queue)  # subscribe BEFORE replay: no gap
 
     async def flush():
@@ -667,6 +749,8 @@ async def ws(socket: WebSocket, matchId: str = "demo", since: int = 0):
     async def receiver():
         while True:
             data = await socket.receive_json()
+            if not isinstance(data, dict):
+                continue
             if data.get("type") == "ping":
                 await socket.send_json({"type": "pong"})
                 continue
@@ -674,7 +758,7 @@ async def ws(socket: WebSocket, matchId: str = "demo", since: int = 0):
                 raw_token = data.get("token", "")
                 raw_text = str(data.get("text", ""))
                 with Session() as db:
-                    user = decode_user(raw_token, db)
+                    user = decode_user(str(raw_token), db)
                     if not user:
                         await socket.send_json({"type": "chat_error", "detail": "Authentication required to chat."})
                         continue

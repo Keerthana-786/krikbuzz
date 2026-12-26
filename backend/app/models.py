@@ -58,6 +58,17 @@ class Match(Base):
     scheduled_at: Mapped[datetime] = col(default=now)
 
 
+class DemoMatch(Base):
+    """One row per cycle of the continuous demo. The `demo` slug resolves to the newest.
+
+    A separate table (not a column on `matches`) so `create_all` upgrades existing databases.
+    """
+
+    __tablename__ = "demo_matches"
+    cycle: Mapped[int] = col(primary_key=True)
+    match_id: Mapped[int] = col(FK("matches.id"), unique=True)
+
+
 class Innings(Base):
     __tablename__ = "innings"
     __table_args__ = (UQ("match_id", "number"),)
