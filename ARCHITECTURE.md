@@ -52,7 +52,43 @@ The ground is modelled in metres. All geometry and textures are generated in cod
 
 Socket events: `ball`, `score`, `over_complete`, `innings_transition`, `match_rollover`, `ai_commentary`, `ball_ai_commentary`, `chat`, `chat_error`, `ping`, `pong`.
 
-Tables: `users`, `teams`, `players`, `matches`, `demo_matches`, `innings`, `balls` (unique `match_id, seq`), `over_commentaries`, `predictions` (unique per user, match, innings, over), `chat_messages`, `push_subscriptions` (unique endpoint, optional user), `wicket_events` (unique `match_id, seq`).
+## Data model
+
+```mermaid
+erDiagram
+    teams ||--o{ players : has
+    teams ||--o{ matches : "plays as A or B"
+    matches ||--o| demo_matches : "is a demo cycle"
+    matches ||--o{ innings : has
+    teams ||--o{ innings : bats
+    matches ||--o{ balls : records
+    innings ||--o{ balls : contains
+    players ||--o{ balls : "faces or bowls"
+    matches ||--o{ over_commentaries : has
+    matches ||--o{ wicket_events : raises
+    users ||--o{ predictions : makes
+    matches ||--o{ predictions : receives
+    users ||--o{ chat_messages : writes
+    matches ||--o{ chat_messages : has
+    users |o--o{ push_subscriptions : "may own"
+```
+
+| Table | Main fields | Rules |
+| --- | --- | --- |
+| `users` | `username`, `email`, `password_hash`, `role` | Username and email are unique |
+| `teams` | `name`, `short_name` | Name is unique |
+| `players` | `team_id`, `name`, `role` | |
+| `matches` | `team_a_id`, `team_b_id`, `status`, `title`, `venue`, `format`, `overs_limit`, `result_text`, `scheduled_at` | |
+| `demo_matches` | `cycle`, `match_id` | One row per demo cycle; `demo` means the newest |
+| `innings` | `match_id`, `number`, `batting_team_id`, `target` | Unique `match_id, number` |
+| `balls` | `match_id`, `innings_id`, `seq`, `over`, `striker_id`, `bowler_id`, `bat_runs`, `extra_runs`, `extra_type`, `wicket`, `commentary`, `ai_commentary` | Unique `match_id, seq`. The record every score comes from |
+| `over_commentaries` | `match_id`, `innings_number`, `over`, `text`, `source` | One per over |
+| `predictions` | `user_id`, `match_id`, `innings_number`, `over`, `choice`, `points` | One per user per over. `choice` is `0-5`, `6-10` or `11+`; empty `points` means pending |
+| `chat_messages` | `user_id`, `match_id`, `text` | Up to 300 characters |
+| `push_subscriptions` | `user_id` (optional), `endpoint`, `p256dh`, `auth`, `last_event_id` | Endpoint is unique |
+| `wicket_events` | `match_id`, `seq`, `payload`, `status`, `sent` | Unique `match_id, seq`. Status is `pending`, `sent` or `skipped` |
+
+There is no score column. Totals are worked out from `balls`, so they cannot disagree with it.
 
 ## Wicket alerts
 
@@ -92,6 +128,20 @@ Two stores with separate jobs:
 - Chat, questions and AI commentary are rate-limited. User text is validated, stripped of control characters and always rendered as text.
 - API keys stay on the server. CORS allows only listed origins.
 - The JWT is kept in `localStorage`, as before. That is readable by any script on the page, so HTML from users or AI is never rendered.
+
+## Trade-offs
+
+| Decision | Gain | Cost |
+| --- | --- | --- |
+| Work out every score from `balls` | Scores and scorecards always agree | More work on each read than a stored total |
+| One worker, state in memory | Simple and free to run; events stay in order | Cannot scale out without the changes below |
+| Simulated matches, not a live data feed | Always something live; no licence or paid API | Not real cricket results |
+| AI writes text only, with a fallback | A Gemini failure never affects a match | AI cannot power features that change the game |
+| Shot direction derived from `seq` | Every viewer sees the same animation | Direction and type of dismissal are not real data |
+| Claim an alert before sending it | No duplicate alerts | A crash at that instant loses the alert |
+| JWT in `localStorage` | Simple across two domains | Readable by any script on the page, so HTML from users is never rendered |
+| Nothing is queued while offline | No predictions sent after an over has locked | Offline is read-only |
+| Free hosting plans | No cost | The API sleeps when idle, and the demo pauses with it |
 
 ## Why one worker, and what Redis would change
 

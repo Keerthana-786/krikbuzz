@@ -6,6 +6,16 @@ React 18, Three.js (React Three Fiber, drei), Framer Motion, Tailwind 4, FastAPI
 
 All matches are simulated and labelled as such. The 3D scene only displays what the backend recorded; it never calculates a score.
 
+| | |
+| --- | --- |
+| Live site | https://krikbuzz-live-3d.web.app |
+| API docs | https://krikbuzz-live-api-nws9.onrender.com/docs |
+| Architecture | [ARCHITECTURE.md](ARCHITECTURE.md) |
+
+The API runs on a free plan that sleeps when idle, so the first visit can take about a minute.
+
+Contents: [Features](#what-is-in-it) · [Status](#feature-status) · [Test logins](#test-logins) · [Setup](#run-it-locally) · [Settings](#settings) · [API](#api) · [Tests](#tests) · [Deploy](#deploy) · [AI usage log](#ai-usage-log)
+
 ## What is in it
 
 | Page | What it does |
@@ -19,6 +29,36 @@ All matches are simulated and labelled as such. The 3D scene only displays what 
 | Ask the Match | Typed or spoken questions, answered only from the match record, optionally read aloud |
 
 Three extras work across the app: **push notifications for wickets**, an **installable app with an offline scorecard**, and **voice questions**. Each has a section below.
+
+## Feature status
+
+As of 26 December 2026. "Tested" means covered by the automated tests; "live" means seen working on the deployed site.
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Continuous live match, scoring, WebSocket feed | Done | Tested, live |
+| 3D stadium and 2D fallback | Done | 3D seen live; the choreography is tested, the rendering is not |
+| Scorecard, analytics, partnerships | Done | Tested, live |
+| AI commentary on fours, sixes and wickets | Done | Tested with a stand-in for Gemini; live with real Gemini |
+| Sign-up and login | Done | Tested; sign-up not yet checked on the live site |
+| Over predictions and leaderboards | Done | Tested; submitting not yet checked on the live site |
+| Fan chat and moderation | Done | Tested; posting not yet checked on the live site |
+| Ask the Match, typed | Done | Tested; asking not yet checked on the live site |
+| Ask the Match, by voice | Done | Text handling is tested; speech depends on the browser |
+| Admin start and pause | Done | Tested; needs an admin account on the server |
+| Installable app and offline scorecard | Partly verified | Saved scorecards are tested; offline mode not yet confirmed on the live site |
+| Wicket push alerts | Built, off on the live site | Tested; the live server has no VAPID keys yet |
+
+## Test logins
+
+| Role | Email | Password |
+| --- | --- | --- |
+| Fan | Create one on the Sign in page | Any 8 to 72 characters; no email confirmation |
+| Admin (can start and pause the match) | TODO | TODO |
+
+Everything except predictions, chat, Ask the Match and the admin controls works without an account.
+
+Locally, the admin account is whatever you set as `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 
 ## Run it locally
 
@@ -158,13 +198,39 @@ Backend tests always use a temporary SQLite file and refuse to run against anyth
 
 ## Deploy
 
-**Backend and PostgreSQL on Render.** Push to GitHub and create a Blueprint from `render.yaml`. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ORIGINS` (your Vercel URL) and any Gemini and VAPID values. Keep one worker; `ARCHITECTURE.md` explains why.
+**Backend and PostgreSQL on Render.** Push to GitHub and create a Blueprint from `render.yaml`. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `CORS_ORIGINS` (your frontend URL) and any Gemini and VAPID values. Keep one worker; `ARCHITECTURE.md` explains why.
 
-**Frontend on Vercel.** Import the repository with root directory `frontend`. Build `npm run build`, output `dist`. Set `VITE_API_URL=https://your-backend.onrender.com` and `VITE_WS_URL=wss://your-backend.onrender.com`.
+**Frontend on Firebase Hosting.** `firebase.json` holds the hosting rules and `.firebaserc` the project. Put your backend address in `frontend/.env.production`, then:
+
+```bash
+cd frontend && npm run build && cd .. && firebase deploy --only hosting
+```
+
+Pushing to GitHub does not update the Firebase site; run the command again. `frontend/vercel.json` is included if you prefer Vercel: use root directory `frontend`, and set `VITE_API_URL` and `VITE_WS_URL` there.
 
 On Render's free plan the service sleeps when idle and the demo pauses with it. It resumes from the last recorded ball.
 
 The database and Render service still carry the project's original name internally. Renaming them would create new, empty ones, so do it only when you are ready to move the data.
-# krikbuzz
-# krikbuzz
-# krikbuzz
+
+## AI usage log
+
+This section covers AI used to **build** the project. For AI inside the app, see [How AI is used](#how-ai-is-used).
+
+**Tool:** Claude Opus 5.6 in Claude Code. Commits it worked on carry a `Co-Authored-By: Claude` line.
+
+| Date (2026, IST) | Commit | What AI was used for |
+| --- | --- | --- |
+| 26 Dec, 10:29 | `e8eceef` | In-progress work before the full-screen 3D rebuild |
+| 26 Dec, 10:34 | `6b85374` | Backend: continuous demo, resilient simulator, rate limits, isolated tests |
+| 26 Dec, 11:02 | `47edb38` | Frontend: full-screen 3D stadium, new layout and pages |
+| 26 Dec, 11:10 | `f1e96c6` | Documentation, deployment settings, stricter AI commentary, 3D memory fix |
+| 26 Dec, 12:54 | `c991bbb` | Wicket alerts, offline app, voice questions; removed the YouTube feed |
+| 26 Dec, 18:37 | `5f7453e` | Corrected batter totals in AI commentary, with a test |
+| 26 Dec, 18:58 | `61a5a15` | Render plan and Python version; set up the Render service and database |
+| 26 Dec, 19:56 | `fb915f1` | Firebase project, hosting settings and deployment |
+| 26 Dec, evening | Git history | Changed the author name and email on seven earlier commits, at the owner's request |
+| 26 Dec, evening | Documentation | Feature status, test logins, this log, and the data model in `ARCHITECTURE.md` |
+
+The first commit, `0b4f65d`, has no AI line, so this log makes no claim about it.
+
+**How it was checked:** the backend and frontend test suites, a production build, and opening each main page of the live site.
