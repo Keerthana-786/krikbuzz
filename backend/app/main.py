@@ -1,0 +1,675 @@
+import asyncio
+import os
+import random
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from . import ai, logic, sim
+from .core import Session, admin, check_pw, current_user, decode_user, engine, get_db, hash_pw, token
+from .models import Base, ChatMessage, Innings, Match, Player, Prediction, Team, User, iso_utc
+
+TEAM_ROSTERS = {
+    "Chennai Comets": (
+        "CC",
+        [
+            ("Rohan Deshmukh", "Batter"),
+            ("Karthik Iyer", "WK-Batter"),
+            ("Surya Narayanan", "Batter"),
+            ("David Miller", "Batter"),
+            ("Arjun Jadeja", "All-rounder"),
+            ("Sam Curran", "All-rounder"),
+            ("Deepak Chahar", "Bowler"),
+            ("Ravichandran Ashwin", "Bowler"),
+            ("Maheesh Theekshana", "Bowler"),
+            ("Tushar Deshpande", "Bowler"),
+            ("Matheesha Pathirana", "Bowler"),
+        ],
+    ),
+    "Mumbai Mariners": (
+        "MM",
+        [
+            ("Aarav Sharma", "Batter"),
+            ("Ishan Verma", "WK-Batter"),
+            ("Tilak Menon", "Batter"),
+            ("Suryakumar Rao", "Batter"),
+            ("Hardik Nair", "All-rounder"),
+            ("Tim David", "All-rounder"),
+            ("Jasprit Singh", "Bowler"),
+            ("Trent Boult", "Bowler"),
+            ("Piyush Kulkarni", "Bowler"),
+            ("Gerald Coetzee", "Bowler"),
+            ("Akash Madhwal", "Bowler"),
+        ],
+    ),
+    "Bengaluru Blazers": (
+        "BB",
+        [
+            ("Virat Malhotra", "Batter"),
+            ("Faf du Plessis", "Batter"),
+            ("Rajat Patidar", "Batter"),
+            ("Glenn Maxwell", "All-rounder"),
+            ("Dinesh Karthik", "WK-Batter"),
+            ("Cameron Green", "All-rounder"),
+            ("Mohammed Siraj", "Bowler"),
+            ("Yash Dayal", "Bowler"),
+            ("Karn Sharma", "Bowler"),
+            ("Lockie Ferguson", "Bowler"),
+            ("Reece Topley", "Bowler"),
+        ],
+    ),
+    "Hyderabad Hawks": (
+        "HH",
+        [
+            ("Travis Head", "Batter"),
+            ("Abhishek Reddy", "All-rounder"),
+            ("Aiden Markram", "Batter"),
+            ("Heinrich Klaasen", "WK-Batter"),
+            ("Nitish Kumar", "All-rounder"),
+            ("Abdul Samad", "Batter"),
+            ("Pat Cummins", "Bowler"),
+            ("Bhuvneshwar Kumar", "Bowler"),
+            ("T Natarajan", "Bowler"),
+            ("Shahbaz Ahmed", "Bowler"),
+            ("Mayank Markande", "Bowler"),
+        ],
+    ),
+    "Kolkata Knights": (
+        "KK",
+        [
+            ("Phil Salt", "WK-Batter"),
+            ("Sunil Narine", "All-rounder"),
+            ("Shreyas Iyer", "Batter"),
+            ("Venkatesh Iyer", "All-rounder"),
+            ("Rinku Singh", "Batter"),
+            ("Andre Russell", "All-rounder"),
+            ("Mitchell Starc", "Bowler"),
+            ("Varun Chakravarthy", "Bowler"),
+            ("Harshit Rana", "Bowler"),
+            ("Vaibhav Arora", "Bowler"),
+            ("Anukul Roy", "Bowler"),
+        ],
+    ),
+    "Delhi Dynamos": (
+        "DD",
+        [
+            ("Prithvi Shaw", "Batter"),
+            ("Jake Fraser", "Batter"),
+            ("Rishabh Pant", "WK-Batter"),
+            ("Tristan Stubbs", "Batter"),
+            ("Axar Patel", "All-rounder"),
+            ("Abishek Porel", "Batter"),
+            ("Kuldeep Yadav", "Bowler"),
+            ("Khaleel Ahmed", "Bowler"),
+            ("Anrich Nortje", "Bowler"),
+            ("Mukesh Kumar", "Bowler"),
+            ("Ishant Sharma", "Bowler"),
+        ],
+    ),
+    "Jaipur Royals": (
+        "JR",
+        [
+            ("Yashasvi Jaiswal", "Batter"),
+            ("Jos Buttler", "WK-Batter"),
+            ("Sanju Samson", "Batter"),
+            ("Riyan Parag", "All-rounder"),
+            ("Shimron Hetmyer", "Batter"),
+            ("Dhruv Jurel", "WK-Batter"),
+            ("Ravindra Ashwin", "All-rounder"),
+            ("Trent Silva", "Bowler"),
+            ("Yuzvendra Chahal", "Bowler"),
+            ("Sandeep Sharma", "Bowler"),
+            ("Avesh Khan", "Bowler"),
+        ],
+    ),
+    "Punjab Panthers": (
+        "PP",
+        [
+            ("Shikhar Dhawan", "Batter"),
+            ("Jonny Bairstow", "WK-Batter"),
+            ("Prabhsimran Singh", "Batter"),
+            ("Liam Livingstone", "All-rounder"),
+            ("Jitesh Sharma", "WK-Batter"),
+            ("Shashank Singh", "All-rounder"),
+            ("Harshal Patel", "Bowler"),
+            ("Arshdeep Singh", "Bowler"),
+            ("Kagiso Rabada", "Bowler"),
+            ("Rahul Chahar", "Bowler"),
+            ("Nathan Ellis", "Bowler"),
+        ],
+    ),
+}
+
+
+def seed():
+    Base.metadata.create_all(engine)
+    with Session() as db:
+        email, pw = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD")
+        if email and pw and not db.scalar(select(User).where(User.email == email.lower())):
+            db.add(User(username="admin", email=email.lower(), password_hash=hash_pw(pw), role="admin"))
+
+        if not db.scalar(select(Team)):
+            teams: dict[str, Team] = {}
+            for name, (short, roster) in TEAM_ROSTERS.items():
+                t = Team(name=name, short_name=short)
+                db.add(t)
+                db.flush()
+                db.add_all(Player(team_id=t.id, name=pname, role=prole) for pname, prole in roster)
+                teams[name] = t
+
+            now_utc = datetime.now(timezone.utc)
+
+            # Match 1: Featured demo match (starts empty with 0 balls so tests & fresh simulations work cleanly)
+            m1 = Match(
+                team_a_id=teams["Chennai Comets"].id,
+                team_b_id=teams["Mumbai Mariners"].id,
+                status="upcoming",
+                title="Premier T20 Showcase — Match 1",
+                venue="M. A. Chidambaram Stadium, Chennai",
+                format="T20",
+                overs_limit=20,
+                scheduled_at=now_utc,
+            )
+            db.add(m1)
+            db.flush()
+            db.add(Innings(match_id=m1.id, number=1, batting_team_id=teams["Chennai Comets"].id))
+
+            # Match 2 & 3: Upcoming fixtures
+            m2 = Match(
+                team_a_id=teams["Bengaluru Blazers"].id,
+                team_b_id=teams["Hyderabad Hawks"].id,
+                status="upcoming",
+                title="Super League Fixture — Match 2",
+                venue="M. Chinnaswamy Stadium, Bengaluru",
+                format="T20",
+                overs_limit=20,
+                scheduled_at=now_utc + timedelta(hours=3),
+            )
+            db.add(m2)
+            db.flush()
+            db.add(Innings(match_id=m2.id, number=1, batting_team_id=teams["Bengaluru Blazers"].id))
+
+            m3 = Match(
+                team_a_id=teams["Kolkata Knights"].id,
+                team_b_id=teams["Delhi Dynamos"].id,
+                status="upcoming",
+                title="Night Clash — Match 3",
+                venue="Eden Gardens, Kolkata",
+                format="T20",
+                overs_limit=20,
+                scheduled_at=now_utc + timedelta(days=1),
+            )
+            db.add(m3)
+            db.flush()
+            db.add(Innings(match_id=m3.id, number=1, batting_team_id=teams["Kolkata Knights"].id))
+
+            # Match 4: Completed recent result (5-over exhibition with real seeded balls)
+            m4 = Match(
+                team_a_id=teams["Jaipur Royals"].id,
+                team_b_id=teams["Punjab Panthers"].id,
+                status="upcoming",
+                title="Champions Blitz — Match 4",
+                venue="Sawai Mansingh Stadium, Jaipur",
+                format="T5 Blitz",
+                overs_limit=5,
+                scheduled_at=now_utc - timedelta(hours=6),
+            )
+            db.add(m4)
+            db.flush()
+            db.add(Innings(match_id=m4.id, number=1, batting_team_id=teams["Jaipur Royals"].id))
+            db.commit()
+
+            # Simulate Match 4 deterministically so Recent Results has real data out of the box
+            rng_state = random.getstate()
+            random.seed(42)
+            try:
+                guard = 0
+                while guard < 120:
+                    guard += 1
+                    res = sim.bowl(db, m4.id)
+                    if not res:
+                        break
+                    _, _, _, tr = res
+                    if tr and tr.get("completed"):
+                        break
+            finally:
+                random.setstate(rng_state)
+        else:
+            db.commit()
+
+
+@asynccontextmanager
+async def lifespan(_):
+    seed()
+    yield
+    for t in sim.tasks.values():
+        t.cancel()
+
+
+def _cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS") or os.getenv("CORS_ORIGIN") or "http://localhost:5173,http://127.0.0.1:5173"
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+app = FastAPI(title="Krikbuzz Live", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class Login(BaseModel):
+    email: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$", max_length=120)
+    password: str = Field(min_length=8, max_length=72)
+
+
+class Signup(Login):
+    username: str = Field(pattern=r"^\w{3,30}$")
+
+
+class Predict(BaseModel):
+    over: int = Field(ge=1, le=20)
+    choice: Literal["0-5", "6-10", "11+"]
+    innings: int | None = Field(default=None, ge=1, le=2)
+
+
+class Chat(BaseModel):
+    text: str = Field(min_length=1, max_length=300)
+
+
+class Ask(BaseModel):
+    question: str = Field(min_length=1, max_length=300)
+
+
+def get_match(db, mid: int) -> Match:
+    m = db.get(Match, mid)
+    if not m:
+        raise HTTPException(404, "Match not found")
+    return m
+
+
+def summary(db, m: Match) -> dict:
+    return sim.build_match_summary(db, m)
+
+
+def auth_response(u: User) -> dict:
+    return {
+        "token": token(u.id, role=u.role, username=u.username),
+        "user": {"id": u.id, "username": u.username, "email": u.email, "role": u.role},
+    }
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "ai_configured": ai.is_configured()}
+
+
+@app.post("/api/auth/signup", status_code=201)
+def signup(body: Signup, db=Depends(get_db)):
+    u = User(
+        username=body.username.strip(),
+        email=body.email.strip().lower(),
+        password_hash=hash_pw(body.password),
+    )
+    db.add(u)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Username or email already used")
+    return auth_response(u)
+
+
+@app.post("/api/auth/login")
+def login(body: Login, db=Depends(get_db)):
+    u = db.scalar(select(User).where(User.email == body.email.strip().lower()))
+    if not u or not check_pw(body.password, u.password_hash):
+        raise HTTPException(401, "Wrong email or password")
+    return auth_response(u)
+
+
+@app.get("/api/auth/me")
+def me(user: User = Depends(current_user), db=Depends(get_db)):
+    total_pts = db.scalar(
+        select(func.coalesce(func.sum(Prediction.points), 0)).where(Prediction.user_id == user.id)
+    )
+    total_preds = db.scalar(select(func.count(Prediction.id)).where(Prediction.user_id == user.id))
+    correct_preds = db.scalar(
+        select(func.count(Prediction.id)).where(Prediction.user_id == user.id, Prediction.points == 10)
+    )
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "role": user.role,
+        "created_at": iso_utc(user.created_at),
+        "stats": {
+            "points": int(total_pts or 0),
+            "predictions": int(total_preds or 0),
+            "correct": int(correct_preds or 0),
+        },
+    }
+
+
+@app.get("/api/matches")
+def matches(db=Depends(get_db)):
+    return [summary(db, m) for m in db.scalars(select(Match).order_by(Match.id))]
+
+
+@app.get("/api/matches/{id}")
+def match_detail(id: int, db=Depends(get_db)):
+    m = get_match(db, id)
+    return sim.build_match_detail(db, m)
+
+
+@app.get("/api/matches/{id}/balls")
+def balls(id: int, since: int = 0, db=Depends(get_db)):
+    get_match(db, id)
+    pmap = sim.player_names(db)
+    return [sim.ball_dict(b, pmap) for b in sim.get_balls(db, id, since)]
+
+
+@app.get("/api/matches/{id}/predictions")
+def my_predictions(id: int, user: User = Depends(current_user), db=Depends(get_db)):
+    get_match(db, id)
+    preds = db.scalars(
+        select(Prediction)
+        .where(Prediction.match_id == id, Prediction.user_id == user.id)
+        .order_by(Prediction.innings_number, Prediction.over)
+    ).all()
+    all_balls = sim.get_balls(db, id)
+    out = []
+    for p in preds:
+        ov_balls = [b for b in all_balls if b.innings_number == p.innings_number and b.over == p.over]
+        ov_runs = sum(b.bat_runs + b.extra_runs for b in ov_balls) if p.points is not None else None
+        out.append(
+            {
+                "id": p.id,
+                "innings": p.innings_number,
+                "over": p.over,
+                "choice": p.choice,
+                "status": "scored" if p.points is not None else "pending",
+                "points": p.points,
+                "actual_runs": ov_runs,
+                "actual_bucket": logic.bucket(ov_runs) if ov_runs is not None else None,
+                "created_at": iso_utc(p.created_at),
+            }
+        )
+    return out
+
+
+# async + per-match lock so lock checks cannot interleave with simulator writes
+@app.post("/api/matches/{id}/predictions", status_code=201)
+async def predict(id: int, body: Predict, user: User = Depends(current_user), db=Depends(get_db)):
+    async with sim.get_lock(id):
+        m = get_match(db, id)
+        if m.status == "completed":
+            raise HTTPException(409, "Match is already completed")
+        if body.over > (m.overs_limit or 20):
+            raise HTTPException(400, f"Over must be between 1 and {m.overs_limit or 20}")
+        inns = sim.get_innings_list(db, id)
+        current_inn = inns[-1].number if inns else 1
+        target_inn = body.innings or current_inn
+        if target_inn < current_inn:
+            raise HTTPException(409, "Predictions are locked for completed innings")
+        all_balls = sim.get_balls(db, id)
+        if any(b.innings_number == target_inn and b.over >= body.over for b in all_balls):
+            raise HTTPException(409, "Predictions are locked for this over")
+
+        db.add(
+            Prediction(
+                user_id=user.id,
+                match_id=id,
+                innings_number=target_inn,
+                over=body.over,
+                choice=body.choice,
+            )
+        )
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "Already predicted for this over")
+    return {
+        "over": body.over,
+        "innings": target_inn,
+        "choice": body.choice,
+        "status": "pending",
+        "points": None,
+    }
+
+
+@app.get("/api/matches/{id}/leaderboard")
+def leaderboard(id: int, db=Depends(get_db)):
+    get_match(db, id)
+    total = func.coalesce(func.sum(Prediction.points), 0)
+    correct = func.count().filter(Prediction.points == 10)
+    rows = db.execute(
+        select(User.username, total, correct)
+        .join(Prediction, Prediction.user_id == User.id)
+        .where(Prediction.match_id == id)
+        .group_by(User.id, User.username)
+        .order_by(total.desc(), correct.desc(), User.username)
+    )
+    return [
+        {"rank": i, "username": n, "points": int(p), "correct": int(c)}
+        for i, (n, p, c) in enumerate(rows, 1)
+    ]
+
+
+@app.get("/api/matches/{id}/chat")
+def chat_history(id: int, limit: int = 100, db=Depends(get_db)):
+    get_match(db, id)
+    limit = max(1, min(limit, 200))
+    rows = db.execute(
+        select(ChatMessage, User.username)
+        .join(User, ChatMessage.user_id == User.id)
+        .where(ChatMessage.match_id == id)
+        .order_by(ChatMessage.id.desc())
+        .limit(limit)
+    ).all()
+    rows.reverse()
+    return [
+        {
+            "id": msg.id,
+            "username": uname,
+            "text": msg.text,
+            "created_at": iso_utc(msg.created_at),
+        }
+        for msg, uname in rows
+    ]
+
+
+async def _process_chat(db, match_id: int, user: User, raw_text: str) -> dict:
+    text = raw_text.strip()
+    if not text:
+        raise HTTPException(422, "Message cannot be empty")
+    allowed_rate, retry_after = sim.check_rate_limit(user.id)
+    if not allowed_rate:
+        raise HTTPException(
+            429,
+            f"Rate limit exceeded (max {sim.RATE_LIMIT_MAX} messages per {int(sim.RATE_LIMIT_WINDOW)}s). Try again in {retry_after}s.",
+        )
+    allowed_mod, reason = await ai.moderate(text)
+    if not allowed_mod:
+        raise HTTPException(422, f"Message blocked by moderation: {reason}")
+    msg = ChatMessage(user_id=user.id, match_id=match_id, text=text)
+    db.add(msg)
+    db.commit()
+    out = {
+        "id": msg.id,
+        "username": user.username,
+        "text": msg.text,
+        "created_at": iso_utc(msg.created_at),
+    }
+    sim.publish(match_id, {"type": "chat", "message": out})
+    return out
+
+
+@app.post("/api/matches/{id}/chat", status_code=201)
+async def chat(id: int, body: Chat, user: User = Depends(current_user), db=Depends(get_db)):
+    get_match(db, id)
+    return await _process_chat(db, id, user, body.text)
+
+
+@app.post("/api/matches/{id}/ask")
+async def ask(id: int, body: Ask, user: User = Depends(current_user), db=Depends(get_db)):
+    m = get_match(db, id)
+    if not ai.is_configured():
+        return {"answer": ai.UNKNOWN, "grounded": False, "ai_configured": False}
+    detail = sim.build_match_detail(db, m)
+    all_balls = sim.get_balls(db, id)
+    pmap = sim.player_names(db)
+    recent_log = [
+        f"Inn {b.innings_number} Ov {b.over} (#{b.seq}): {pmap.get(b.bowler_id)} to {pmap.get(b.striker_id)} - {b.commentary}"
+        for b in all_balls[-30:]
+    ]
+    data = {
+        "match": {
+            "title": detail["title"],
+            "venue": detail["venue"],
+            "format": detail["format"],
+            "status": detail["status"],
+            "scheduled_at_utc": detail["scheduled_at"],
+            "overs_limit": detail["overs_limit"],
+            "result_text": detail["result_text"],
+            "team_a": detail["team_a"],
+            "team_b": detail["team_b"],
+            "total_balls_bowled": detail["total_balls"],
+        },
+        "innings": [
+            {
+                "number": inn["number"],
+                "batting_team": inn["batting_team"],
+                "bowling_team": inn["bowling_team"],
+                "target": inn["target"],
+                "score": inn["score"],
+                "extras": inn["extras"],
+                "batting_scorecard": inn["batting"],
+                "bowling_scorecard": inn["bowling"],
+                "fall_of_wickets": inn["fall_of_wickets"],
+                "overs_summary": inn["overs_breakdown"],
+            }
+            for inn in detail["innings"]
+        ],
+        "current_batsmen": detail["current_batsmen"],
+        "current_bowler": detail["current_bowler"],
+        "recent_deliveries": recent_log,
+    }
+    answer = await ai.gemini(
+        ai.RULE
+        + "\nFormatting & Grounding Rules:\n"
+        + "- Keep answers concise and easy to read.\n"
+        + "- Use bullet points (`- `) when listing multi-part statistics.\n"
+        + "- Highlight key numbers (runs, wickets, run rate, overs).\n"
+        + "- If asked when a match starts: if status is 'completed', state that the match has already finished and give the result if present; otherwise quote `scheduled_at_utc` (include UTC timezone). Never invent a start time.\n"
+        + "- Distinguish clearly between missing/unavailable data in DATA and an invalid premise.\n"
+        + f"\nDATA:\n{data}\n\nQUESTION: {body.question!r}"
+    )
+    if not answer:
+        return {"answer": ai.UNKNOWN, "grounded": False, "ai_configured": True}
+    return {"answer": answer, "grounded": True, "ai_configured": True}
+
+
+@app.post("/api/matches/{id}/simulate", status_code=202)
+async def simulate(id: int, _=Depends(admin), db=Depends(get_db)):
+    if get_match(db, id).status == "completed":
+        raise HTTPException(409, "Match completed")
+    sim.start(id)
+    return {"status": "started"}
+
+
+@app.post("/api/matches/{id}/pause")
+async def pause_simulation(id: int, _=Depends(admin), db=Depends(get_db)):
+    get_match(db, id)
+    paused = sim.pause(id)
+    return {"status": "paused" if paused else "not_running"}
+
+
+@app.websocket("/ws")
+async def ws(socket: WebSocket, matchId: int, since: int = 0):
+    await socket.accept()
+    with Session() as db:
+        if not db.get(Match, matchId):
+            return await socket.close(code=4404)
+    queue: asyncio.Queue = asyncio.Queue()
+    sim.subscribers[matchId].add(queue)  # subscribe BEFORE replay: no gap
+
+    async def flush():
+        nonlocal since
+        with Session() as db:
+            m = db.get(Match, matchId)
+            pmap = sim.player_names(db)
+            new_balls = [sim.ball_dict(b, pmap) for b in sim.get_balls(db, matchId, since)]
+            detail = sim.build_match_summary(db, m) if new_balls else None
+        for b in new_balls:
+            await socket.send_json({"type": "ball", "ball": b})
+            since = b["seq"]
+        if new_balls and detail:
+            await socket.send_json({"type": "score", "score": detail["score"], "match": detail})
+
+    async def sender():
+        nonlocal since
+        await flush()
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), 20)
+            except asyncio.TimeoutError:
+                event = {"type": "ping"}
+            if event["type"] == "ball":
+                payload_ball = event.get("ball")
+                if payload_ball and payload_ball.get("seq") == since + 1:
+                    await socket.send_json({"type": "ball", "ball": payload_ball})
+                    since = payload_ball["seq"]
+                    if event.get("score") is not None:
+                        await socket.send_json(
+                            {"type": "score", "score": event["score"], "match": event.get("match")}
+                        )
+                elif payload_ball and payload_ball.get("seq", 0) <= since:
+                    continue
+                else:
+                    await flush()
+            else:
+                await socket.send_json(event)
+
+    async def receiver():
+        while True:
+            data = await socket.receive_json()
+            if data.get("type") == "ping":
+                await socket.send_json({"type": "pong"})
+                continue
+            if data.get("type") == "chat":
+                raw_token = data.get("token", "")
+                raw_text = str(data.get("text", ""))
+                with Session() as db:
+                    user = decode_user(raw_token, db)
+                    if not user:
+                        await socket.send_json({"type": "chat_error", "detail": "Authentication required to chat."})
+                        continue
+                    try:
+                        await _process_chat(db, matchId, user, raw_text)
+                    except HTTPException as exc:
+                        await socket.send_json(
+                            {"type": "chat_error", "status": exc.status_code, "detail": exc.detail}
+                        )
+
+    send_task = asyncio.create_task(sender())
+    recv_task = asyncio.create_task(receiver())
+    try:
+        done, pending = await asyncio.wait({send_task, recv_task}, return_when=asyncio.FIRST_COMPLETED)
+        for t in pending:
+            t.cancel()
+        for t in done:
+            t.result()
+    except (WebSocketDisconnect, RuntimeError, Exception):
+        send_task.cancel()
+        recv_task.cancel()
+    finally:
+        sim.subscribers[matchId].discard(queue)
